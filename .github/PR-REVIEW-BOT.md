@@ -86,8 +86,8 @@ WebHooks*, then paste the URL as the secret value.
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
-| `model` | yes | — | Ollama model to run the six agents with |
-| `review_aspects` | no | `all` | `all`, or a subset such as `errors code` |
+| `model` | yes | — | Ollama model to run the agents with |
+| `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer` | Space-separated agent files; `all` runs all six (incl. code-simplifier) |
 | `runner_labels` | no | `["ubuntu-latest"]` | JSON array of runner labels, e.g. `["self-hosted","linux","ollama"]` |
 
 ## Cost control
