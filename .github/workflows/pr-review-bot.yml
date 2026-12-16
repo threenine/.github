@@ -25,10 +25,10 @@ on:
         type: string
         required: true
       review_aspects:
-        description: "Aspects to review: all, or a subset like 'errors code'"
+        description: "Agent files to run (space-separated; 'all' runs all six). Default: the 3 merge-gate agents"
         type: string
         required: false
-        default: "all"
+        default: "code-reviewer silent-failure-hunter pr-test-analyzer"
       runner_labels:
         description: "JSON array of runner labels for the review job (e.g. [\"self-hosted\",\"linux\",\"ollama\"])"
         type: string
@@ -53,6 +53,15 @@ jobs:
 
       - name: Fetch base branch
         run: git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+
+      - name: Checkout vendored reviewer agents from threenine/.github
+        uses: actions/checkout@v4
+        with:
+          repository: threenine/.github
+          ref: main
+          path: .pr-review-bot
+          sparse-checkout: |
+            .github/pr-review-bot/agents
 
       - name: Compute review range (base...head)
         id: range
@@ -92,7 +101,7 @@ jobs:
           ASPECTS: ${{ inputs.review_aspects }}
         run: |
           mkdir -p review-out
-          base_dir="$(pwd)/.github/pr-review-bot/agents"
+          base_dir="$(pwd)/.pr-review-bot/.github/pr-review-bot/agents"
           for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier; do
             case " ${ASPECTS} " in
               *" all "*|*" ${agent} "*) ;;

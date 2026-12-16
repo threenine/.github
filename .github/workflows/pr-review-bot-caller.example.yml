@@ -19,4 +19,4 @@ jobs:
       ollama_host: "http://localhost:11434"  # Ollama reachable from this runner
       model: "gemma4"                          # local model for the six agents
       runner_labels: '["self-hosted","linux","ollama"]'
-      # review_aspects: "errors code"          # default "all"
+      # review_aspects: "all"                   # runs all six; default is the 3 merge-gate agents
