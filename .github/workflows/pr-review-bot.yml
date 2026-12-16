@@ -157,15 +157,16 @@ jobs:
             # Keep bullets (with their code blocks) only when the referenced
             # file exists in this PR's diff; drops hallucinated file:line refs.
             DIFFS="$(cat /tmp/changed-files.txt)" \
-              python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md"
-            c=$(grep -icE 'critical' "/tmp/kept-${agent}.md")
-            i=$(grep -icE 'important' "/tmp/kept-${agent}.md")
-            s=$(grep -icE 'suggestion|nitpick|minor' "/tmp/kept-${agent}.md")
+              python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md" || true
+            c=$(grep -icE 'critical' "/tmp/kept-${agent}.md" || true)
+            i=$(grep -icE 'important' "/tmp/kept-${agent}.md" || true)
+            s=$(grep -icE 'suggestion|nitpick|minor' "/tmp/kept-${agent}.md" || true)
+            c=${c:-0}; i=${i:-0}; s=${s:-0}
             critical=$((critical + c)); important=$((important + i)); suggestions=$((suggestions + s))
             {
               echo "### $agent — $c critical, $i important, $s suggestions"
               echo
-              grep -vE '^#' "/tmp/kept-${agent}.md" | head -60
+              grep -vE '^#' "/tmp/kept-${agent}.md" | head -60 || true
               echo
             } >> review.md
           done
