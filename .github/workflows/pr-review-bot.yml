@@ -120,9 +120,16 @@ jobs:
               echo
               cat "${base_dir}/${agent}.md"
             } > "/tmp/prompt-${agent}.md"
-            ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" 2>/dev/null \
+            if ! ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" 2>/tmp/ollama-${agent}.err \
               | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g' \
-              > "review-out/${agent}.md"
+              > "review-out/${agent}.md"; then
+              echo "WARN: ollama run failed for ${agent} (exit $?); stderr:" >&2
+              tail -5 "/tmp/ollama-${agent}.err" >&2 || true
+            fi
+            # Guard against an empty report (e.g. model outage) — never fail the job on it.
+            if [ ! -s "review-out/${agent}.md" ]; then
+              echo "(no report produced for ${agent})" > "review-out/${agent}.md"
+            fi
           done
           ls -la review-out/
 
