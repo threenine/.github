@@ -60,12 +60,12 @@ jobs:
     with:
       ollama_host: "http://localhost:11434"
       model: "gemma4"
-      runner_labels: "self-hosted,linux,ollama"   # runner that can reach the Ollama host
+      runner_labels: '["self-hosted","linux","ollama"]'   # runner that can reach the Ollama host
 ```
 
-(`runner_labels` selects the runner; default is `ubuntu-latest` — without a
-self-hosted runner, leave it default and point `ollama_host` at a securely
-exposed Ollama endpoint.)
+(`runner_labels` is a JSON array of runner labels; default
+`["ubuntu-latest"]` — without a self-hosted runner, leave it default and
+point `ollama_host` at a securely exposed Ollama endpoint.)
 
 ## Secrets (required, per repository)
 
@@ -88,7 +88,7 @@ WebHooks*, then paste the URL as the secret value.
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
 | `model` | yes | — | Ollama model to run the six agents with |
 | `review_aspects` | no | `all` | `all`, or a subset such as `errors code` |
-| `runner_labels` | no | `ubuntu-latest` | Comma-separated runner labels, e.g. `self-hosted,linux,ollama` |
+| `runner_labels` | no | `["ubuntu-latest"]` | JSON array of runner labels, e.g. `["self-hosted","linux","ollama"]` |
 
 ## Cost control
 
