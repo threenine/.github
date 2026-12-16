@@ -154,18 +154,18 @@ jobs:
           } > review.md
           for f in review-out/*.md; do
             agent=$(basename "$f" .md)
-            c=$(clean "$f" | grep -icE 'critical')
-            i=$(clean "$f" | grep -icE 'important')
-            s=$(clean "$f" | grep -icE 'suggestion|nitpick|minor')
+            # Keep bullets (with their code blocks) only when the referenced
+            # file exists in this PR's diff; drops hallucinated file:line refs.
+            DIFFS="$(cat /tmp/changed-files.txt)" \
+              python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md"
+            c=$(grep -icE 'critical' "/tmp/kept-${agent}.md")
+            i=$(grep -icE 'important' "/tmp/kept-${agent}.md")
+            s=$(grep -icE 'suggestion|nitpick|minor' "/tmp/kept-${agent}.md")
             critical=$((critical + c)); important=$((important + i)); suggestions=$((suggestions + s))
             {
               echo "### $agent — $c critical, $i important, $s suggestions"
               echo
-              # Keep bullets (with their code blocks) only when the referenced
-              # file exists in this PR's diff; drops hallucinated file:line refs.
-              DIFFS="$(cat /tmp/changed-files.txt)" \
-                python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" \
-                | grep -vE '^#' | head -60
+              grep -vE '^#' "/tmp/kept-${agent}.md" | head -60
               echo
             } >> review.md
           done
