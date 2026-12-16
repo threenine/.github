@@ -112,8 +112,10 @@ jobs:
               echo "(run: git diff ${BASE_SHA}...${HEAD_SHA} and read those files). The working-tree git diff is empty in CI; ignore it."
               echo "Write your report to review-out/${agent}.md"
               echo "Do NOT post comments or messages anywhere; only write that file."
-              echo "Report ONLY the findings, grouped Critical / Important / Suggestions with file:line."
+              echo "For each finding, use one bullet: \`- file:line — what is wrong and the concrete fix\`."
+              echo "Report ONLY the findings, grouped Critical / Important / Suggestions."
               echo "Do NOT include thinking, planning, restatements of the prompt, or example code blocks."
+              echo "Keep bullets short; one line each where possible."
               echo
               cat "${base_dir}/${agent}.md"
             } > "/tmp/prompt-${agent}.md"
@@ -136,22 +138,45 @@ jobs:
               | grep -viE '^(thinking\.\.\.|the (user|prompt)|i (must|need|will|should)|let.?s |since no diff|scope:)' \
               || true
           }
+          # Pull "file:line - finding" bullets out of an agent report.
+          findings() {
+            clean "$1" | grep -iE '^\s*[-*]\s+.*(:[0-9]+|[`."][a-z0-9_./-]+\.[a-z0-9]+)' \
+              | sed -E 's/^\s*[-*]\s+//' || true
+          }
+          # Human-readable, skimmable comment: verdict-style header, counts,
+          # then findings grouped by severity per agent. Full raw reports
+          # stay in the uploaded artifact.
+          critical=0; important=0; suggestions=0
           {
-            echo "# PR Review Summary"
+            echo "## 🤖 Automated PR review"
             echo
-            echo "Range: \`${BASE_SHA}...${HEAD_SHA}\`"
+            echo "Reviewed \`${BASE_SHA}...${HEAD_SHA}\` with three local agents (code, silent failures, tests)."
             echo
-            for f in review-out/*.md; do
-              echo "## $(basename "$f" .md)"
-              echo
-              clean "$f"
-              echo
-            done
           } > review.md
-          # Count severity headings/bullets across the cleaned reports.
-          critical=$(grep -icE 'critical' review.md)
-          important=$(grep -icE 'important' review.md)
-          suggestions=$(grep -icE 'suggestion|nitpick|minor' review.md)
+          for f in review-out/*.md; do
+            agent=$(basename "$f" .md)
+            c=$(clean "$f" | grep -icE 'critical')
+            i=$(clean "$f" | grep -icE 'important')
+            s=$(clean "$f" | grep -icE 'suggestion|nitpick|minor')
+            critical=$((critical + c)); important=$((important + i)); suggestions=$((suggestions + s))
+            {
+              echo "### $agent — $c critical, $i important, $s suggestions"
+              echo
+              all=$(findings "$f")
+              if [ -n "$all" ]; then
+                echo "$all" | head -15
+              else
+                clean "$f" | grep -vE '^#' | head -5
+              fi
+              echo
+            } >> review.md
+          done
+          # Prepend the one-line scoreboard.
+          {
+            echo "**Findings: 🔴 $critical critical · 🟡 $important important · 💡 $suggestions suggestions**"
+            echo
+            tail -n +4 review.md
+          } > review.tmp && mv review.tmp review.md
           jq -n --argjson c "$critical" --argjson i "$important" --argjson s "$suggestions" \
             '{critical: $c, important: $i, suggestions: $s}' > summary.json
           cat summary.json
@@ -174,9 +199,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           {
-            echo "## 🤖 Automated PR review"
-            echo
             cat review.md
+            echo
+            echo "---"
+            echo "_Full raw agent reports are in the run artifacts (\`pr-review-$PR_NUMBER\`). Re-run by reopening or marking ready._"
           } > /tmp/pr-comment.md
           gh pr comment "$PR_NUMBER" --body-file /tmp/pr-comment.md
 
