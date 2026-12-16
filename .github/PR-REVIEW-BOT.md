@@ -1,8 +1,10 @@
 # PR review bot
 
-Automated pull-request reviews powered by the `/review-pr` command from the
-[`pr-review-toolkit`](https://github.com/anthropics/claude-plugins-official)
-plugin (official marketplace `anthropics/claude-plugins-official`).
+Automated pull-request reviews powered by the six reviewer agents from the
+`pr-review-toolkit` plugin (vendored verbatim in
+[.github/pr-review-bot/agents/](./pr-review-bot/agents), originally from the
+official marketplace `anthropics/claude-plugins-official`), driven by a local
+**Ollama** model — no Anthropic key needed.
 
 When a PR is **opened**, **reopened**, or **marked ready for review**, the bot:
 
@@ -12,22 +14,34 @@ When a PR is **opened**, **reopened**, or **marked ready for review**, the bot:
 3. posts a **Slack summary** with the critical / important / suggestion counts
    and a link to the PR.
 
-It does **not** run on every push (`synchronize`), to keep AI cost down, and it
-skips draft PRs.
+It does **not** run on every push (`synchronize`), to keep model cost down, and
+it skips draft PRs.
 
 ## How it works
 
 - The shared logic lives in the reusable workflow
   [`.github/workflows/pr-review-bot.yml`](./workflows/pr-review-bot.yml) in
   this repository (`threenine/.github`).
-- The review itself is produced by Claude running `/review-pr`. Claude only
-  writes `review.md` and `summary.json`; plain workflow steps then post the PR
+- On the runner, the Ollama CLI pulls the configured model from a reachable
+  Ollama host and each of the six vendored agent prompts is run over the PR
+  range `base...head`. Agents only write files under `review-out/`; plain
+  workflow steps then aggregate `review.md` / `summary.json` and post the PR
   comment and the Slack message to fixed destinations, so a malicious diff
   cannot redirect the output.
 
+## Infrastructure requirements
+
+- A GitHub-hosted runner must be able to reach an **Ollama host**
+  (`http://<host>:11434`) that can serve the review model. Options:
+  - a **self-hosted runner** on the same machine/network as Ollama
+    (recommended — zero API cost), or
+  - a cloud Ollama endpoint if one is exposed securely.
+- The model you name must be pullable on that host, e.g. `ollama pull gemma4`.
+
 ## Opt a repository in
 
-Create `.github/workflows/pr-review-bot.yml` in the repository:
+Create `.github/workflows/pr-review-bot.yml` in the repository, pointing at a
+runner that can reach Ollama:
 
 ```yaml
 name: PR review bot
@@ -41,9 +55,16 @@ permissions:
 
 jobs:
   review:
+    runs-on: [self-hosted, linux]   # runner that can reach the Ollama host
     uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
     secrets: inherit
+    with:
+      ollama_host: "http://localhost:11434"
+      model: "gemma4"
 ```
+
+(Without a self-hosted runner, use `runs-on: ubuntu-latest` in the caller and
+set `ollama_host` to a securely exposed Ollama endpoint.)
 
 ## Secrets (required, per repository)
 
@@ -54,39 +75,30 @@ Set these as **repository-level secrets** in each opted-in repo
 
 | Secret | Purpose |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | API key for the Claude Code CLI running `/review-pr` |
 | `SLACK_WEBHOOK_URL` | Slack **incoming webhook** URL for the channel that receives summaries |
 
 Create the webhook in Slack: *Channel → Integrations → Add apps → Incoming
-WebHooks* (or via a Slack app), then paste the URL as the secret value.
+WebHooks*, then paste the URL as the secret value.
 
-## Optional inputs
+## Inputs
 
-The caller can override the reusable workflow's inputs:
-
-```yaml
-jobs:
-  review:
-    uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
-    secrets: inherit
-    with:
-      review_aspects: "errors code"   # default "all" (six agents)
-      model: "claude-haiku-4-5"        # cheaper model first; raise for quality
-```
+| Input | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `ollama_host` | yes | — | Ollama base URL reachable from the runner |
+| `model` | yes | — | Ollama model to run the six agents with |
+| `review_aspects` | no | `all` | `all`, or a subset such as `errors code` |
 
 ## Cost control
 
 - Runs only on `opened` / `reopened` / `ready_for_review`, never on push.
-- Defaults to a cheaper model for CI; start with fewer aspects on the first
-  test if a large PR is too expensive.
+- Runs on local Ollama, so marginal cost is ~zero; still, start with a
+  smaller local model and/or fewer aspects if a huge PR is slow.
 
 ## First-run checklist
 
-- [ ] Confirm the marketplace URL and plugin name install cleanly
-      (`claude plugin marketplace add anthropics/claude-plugins-official`,
-      `claude plugin install pr-review-toolkit@claude-plugins-official`) —
-      verify the exact plugin name on the first test run.
+- [ ] Confirm the Ollama host is reachable from the caller's runner and the
+      model pulls (`ollama pull <model>`).
 - [ ] Test on one low-risk repo (`threenine/blog`) with a test PR; check the
       review comment and the Slack message.
 - [ ] Then roll out to the other repos one at a time, adding the caller
-      workflow and both repo-level secrets to each.
+      workflow and the repo-level `SLACK_WEBHOOK_URL` secret to each.

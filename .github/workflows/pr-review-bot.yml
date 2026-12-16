@@ -1,32 +1,34 @@
 name: PR review bot (reusable)
 
-# Reusable workflow that runs the /review-pr command from the
-# pr-review-toolkit plugin (anthropics/claude-plugins-official) against an
-# open pull request, posts the full review as a PR comment and sends a
-# Slack summary. Call it from a repo's own caller workflow; see
+# Reusable workflow that reviews an open pull request with the six
+# pr-review-toolkit reviewer agents (vendored in ./pr-review-bot/agents,
+# originally from anthropics/claude-plugins-official) driven by an Ollama
+# model via the Ollama CLI. It posts the full review as a PR comment and
+# sends a Slack summary. Call it from a repo's own caller workflow; see
 # .github/PR-REVIEW-BOT.md for setup.
 #
 # Triggers are decided by the CALLER (opened / reopened / ready_for_review),
-# never on synchronize, to keep AI cost down.
+# never on synchronize, to keep model cost down.
 
 on:
   workflow_call:
     secrets:
-      ANTHROPIC_API_KEY:
-        required: true
       SLACK_WEBHOOK_URL:
         required: true
     inputs:
+      ollama_host:
+        description: "Ollama base URL reachable from the runner (e.g. http://self-hosted-runner:11434)"
+        type: string
+        required: true
+      model:
+        description: "Ollama model for the review agents (cheaper local model keeps cost at ~zero)"
+        type: string
+        required: true
       review_aspects:
-        description: "Review aspects passed to /review-pr (default: all)"
+        description: "Aspects to review: all, or a subset like 'errors code'"
         type: string
         required: false
         default: "all"
-      model:
-        description: "Model for claude -p (a cheaper model keeps CI cost down)"
-        type: string
-        required: false
-        default: "claude-haiku-4-5"
 
 permissions:
   contents: read
@@ -57,41 +59,71 @@ jobs:
           echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
           git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -5 || true
 
-      - name: Install Claude Code CLI
-        run: npm install -g @anthropic-ai/claude-code
+      - name: Install Ollama CLI
+        run: curl -fsSL https://ollama.com/install.sh | sh
 
-      - name: Add pr-review-toolkit plugin
+      - name: Pull review model
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          claude plugin marketplace add anthropics/claude-plugins-official
-          claude plugin install pr-review-toolkit@claude-plugins-official
+          OLLAMA_HOST: ${{ inputs.ollama_host }}
+        run: ollama pull "${{ inputs.model }}"
 
-      - name: Run /review-pr over the PR range and write artifacts
-        # The stock skill reviews the working-tree `git diff`, which is empty
-        # in a clean CI checkout. This wrapper reviews the PR range
-        # base...head instead, and only writes review.md / summary.json.
+      - name: Run the six reviewer agents over the PR range
+        # The stock /review-pr command reviews the working-tree `git diff`,
+        # which is empty in a clean CI checkout. Each vendored agent prompt
+        # is pointed at the committed range base...head instead. Agents only
+        # write files under review-out/; they never post anything.
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OLLAMA_HOST: ${{ inputs.ollama_host }}
+          MODEL: ${{ inputs.model }}
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ASPECTS: ${{ inputs.review_aspects }}
-          MODEL: ${{ inputs.model }}
         run: |
-          cat > /tmp/review-wrapper.md <<'EOF'
-          Run the /pr-review-toolkit:review-pr command with arguments "$ASPECTS".
-          Scope the review to the committed range ${BASE_SHA}...${HEAD_SHA}
-          (use `git diff ${BASE_SHA}...${HEAD_SHA}` and the files it lists),
-          NOT the working-tree git diff, which is empty in this checkout.
-          When finished, write the full review to review.md and a JSON file
-          summary.json shaped as:
-          {"critical": N, "important": N, "suggestions": N, "strengths": N}
-          Do NOT post any comments or messages yourself; only write those two files.
-          EOF
-          claude -p --model "$MODEL" --allowedTools "Bash,Glob,Grep,Read,Task" \
-            "$(cat /tmp/review-wrapper.md)"
-          test -s review.md
-          test -s summary.json
+          mkdir -p review-out
+          base_dir="$(pwd)/.github/pr-review-bot/agents"
+          for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier; do
+            case " ${ASPECTS} " in
+              *" all "*|*" ${agent} "*) ;;
+              *) continue ;;
+            esac
+            prompt="$(cat "${base_dir}/${agent}.md")"
+            {
+              echo "Scope: review ONLY the committed range ${BASE_SHA}...${HEAD_SHA}"
+              echo "(run: git diff ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
+              echo "Write your full report to review-out/${agent}.md"
+              echo "Do NOT post comments or messages anywhere; only write that file."
+              echo
+              echo "$prompt"
+            } > "/tmp/prompt-${agent}.md"
+            ollama run "$MODEL" --verbose "$(cat /tmp/prompt-${agent}.md)" > "review-out/${agent}.md"
+          done
+          ls -la review-out/
+
+      - name: Aggregate review and summary
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "# PR Review Summary"
+            echo
+            echo "Reviewed range: \`${BASE_SHA}...${HEAD_SHA}\`"
+            echo
+            for f in review-out/*.md; do
+              echo "## $(basename "$f" .md)"
+              echo
+              cat "$f"
+              echo
+            done
+          } > review.md
+          # Count severity findings across agent reports:
+          # Critical (90-100), Important (80-89), Suggestions (<80 mentions).
+          critical=$(grep -riE 'critical' review-out/ | wc -l)
+          important=$(grep -riE 'important' review-out/ | wc -l)
+          suggestions=$(grep -riE 'suggestion|nitpick|minor' review-out/ | wc -l)
+          jq -n --argjson c "$critical" --argjson i "$important" --argjson s "$suggestions" \
+            '{critical: $c, important: $i, suggestions: $s}' > summary.json
+          cat summary.json
 
       - name: Upload review artifacts
         uses: actions/upload-artifact@v4
@@ -100,16 +132,17 @@ jobs:
           path: |
             review.md
             summary.json
+            review-out/
 
       - name: Post full review as a PR comment
-        # Plain step with a fixed destination: Claude never posts anything,
-        # so a malicious diff cannot steer where output goes.
+        # Plain step with a fixed destination: the review agents never post
+        # anything themselves, so a malicious diff cannot steer output.
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           {
-            echo "## 🤖 Automated PR review (/review-pr)"
+            echo "## 🤖 Automated PR review"
             echo
             cat review.md
           } > /tmp/pr-comment.md
