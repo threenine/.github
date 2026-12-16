@@ -13,10 +13,10 @@ permissions:
 
 jobs:
   review:
-    runs-on: [self-hosted, linux]   # runner that can reach the Ollama host
     uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
     secrets: inherit
     with:
       ollama_host: "http://localhost:11434"  # Ollama reachable from this runner
       model: "gemma4"                          # local model for the six agents
+      runner_labels: "self-hosted,linux,ollama"
       # review_aspects: "errors code"          # default "all"
