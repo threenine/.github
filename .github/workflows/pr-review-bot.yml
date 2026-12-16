@@ -107,16 +107,19 @@ jobs:
               *" all "*|*" ${agent} "*) ;;
               *) continue ;;
             esac
-            prompt="$(cat "${base_dir}/${agent}.md")"
             {
               echo "Scope: review ONLY the committed range ${BASE_SHA}...${HEAD_SHA}"
-              echo "(run: git diff ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
-              echo "Write your full report to review-out/${agent}.md"
+              echo "(run: git diff ${BASE_SHA}...${HEAD_SHA} and read those files). The working-tree git diff is empty in CI; ignore it."
+              echo "Write your report to review-out/${agent}.md"
               echo "Do NOT post comments or messages anywhere; only write that file."
+              echo "Report ONLY the findings, grouped Critical / Important / Suggestions with file:line."
+              echo "Do NOT include thinking, planning, restatements of the prompt, or example code blocks."
               echo
-              echo "$prompt"
+              cat "${base_dir}/${agent}.md"
             } > "/tmp/prompt-${agent}.md"
-            ollama run "$MODEL" --verbose "$(cat /tmp/prompt-${agent}.md)" > "review-out/${agent}.md"
+            ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" 2>/dev/null \
+              | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g' \
+              > "review-out/${agent}.md"
           done
           ls -la review-out/
 
@@ -125,26 +128,34 @@ jobs:
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # Keep only substantive report lines: drop blank runs, thinking
+          # remnants and prompt echoes. Headings and bullet/table rows stay.
+          clean() {
+            sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1" \
+              | awk 'NF { blank=0; print; next } { if (!blank) print ""; blank=1 }' \
+              | grep -viE '^(thinking\.\.\.|the (user|prompt)|i (must|need|will|should)|let.?s |since no diff|scope:)' \
+              || true
+          }
           {
             echo "# PR Review Summary"
             echo
-            echo "Reviewed range: \`${BASE_SHA}...${HEAD_SHA}\`"
+            echo "Range: \`${BASE_SHA}...${HEAD_SHA}\`"
             echo
             for f in review-out/*.md; do
               echo "## $(basename "$f" .md)"
               echo
-              cat "$f"
+              clean "$f"
               echo
             done
           } > review.md
-          # Count severity findings across agent reports:
-          # Critical (90-100), Important (80-89), Suggestions (<80 mentions).
-          critical=$(grep -riE 'critical' review-out/ | wc -l)
-          important=$(grep -riE 'important' review-out/ | wc -l)
-          suggestions=$(grep -riE 'suggestion|nitpick|minor' review-out/ | wc -l)
+          # Count severity headings/bullets across the cleaned reports.
+          critical=$(grep -icE 'critical' review.md)
+          important=$(grep -icE 'important' review.md)
+          suggestions=$(grep -icE 'suggestion|nitpick|minor' review.md)
           jq -n --argjson c "$critical" --argjson i "$important" --argjson s "$suggestions" \
             '{critical: $c, important: $i, suggestions: $s}' > summary.json
           cat summary.json
+          wc -c review.md
 
       - name: Upload review artifacts
         uses: actions/upload-artifact@v4
