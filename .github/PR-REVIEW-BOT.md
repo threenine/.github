@@ -36,7 +36,8 @@ it skips draft PRs.
   - a **self-hosted runner** on the same machine/network as Ollama
     (recommended — zero API cost), or
   - a cloud Ollama endpoint if one is exposed securely.
-- The model you name must be pullable on that host, e.g. `ollama pull gemma4`.
+- The model you name must be pullable on that host, e.g. `ollama pull gemma4` or `ollama pull qwen4`.
+- If `auto_approve: "true"` is set, a run with **0 critical and 0 important** findings approves the PR (needs the job's `pull-requests: write`; the approve is done by the workflow from `summary.json`, never by the agents). Suggestions alone do not block approval.
 
 ## Opt a repository in
 
@@ -86,8 +87,9 @@ WebHooks*, then paste the URL as the secret value.
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
-| `model` | yes | — | Ollama model to run the agents with |
+| `model` | yes | — | Ollama model to run the agents with (e.g. `gemma4`, `qwen4`) |
 | `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer` | Space-separated agent files; `all` runs all six (incl. code-simplifier) |
+| `auto_approve` | no | `false` | `true` = approve the PR when the review finds 0 critical and 0 important issues |
 | `runner_labels` | no | `["ubuntu-latest"]` | JSON array of runner labels, e.g. `["self-hosted","linux","ollama"]` |
 
 ## Cost control

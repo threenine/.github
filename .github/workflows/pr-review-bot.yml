@@ -34,10 +34,16 @@ on:
         type: string
         required: false
         default: '["ubuntu-latest"]'
+      auto_approve:
+        description: "If 'true', approve the PR when the review finds 0 critical and 0 important issues"
+        type: string
+        required: false
+        default: "false"
 
 permissions:
   contents: read
   pull-requests: write
+  pull-requests_review: write
 
 jobs:
   review:
@@ -218,6 +224,22 @@ jobs:
             echo "_Full raw agent reports are in the run artifacts (\`pr-review-$PR_NUMBER\`). Re-run by reopening or marking ready._"
           } > /tmp/pr-comment.md
           gh pr comment "$PR_NUMBER" --body-file /tmp/pr-comment.md
+
+      - name: Approve PR when the review is clean (0 critical, 0 important)
+        # Opt-in via the auto_approve input. The decision is computed by this
+        # plain workflow step from summary.json — never by the review agents —
+        # so a malicious diff cannot steer the approve action.
+        if: ${{ inputs.auto_approve == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          C=$(jq -r '.critical' summary.json); I=$(jq -r '.important' summary.json)
+          if [ "$C" = "0" ] && [ "$I" = "0" ]; then
+            gh pr review "$PR_NUMBER" --approve --body "🤖 Automated review found no critical or important issues."
+          else
+            echo "Not approving: $C critical, $I important."
+          fi
 
       - name: Post Slack summary
         # Plain step with a fixed destination (the configured webhook).
