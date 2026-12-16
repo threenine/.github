@@ -177,11 +177,11 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           REPO: ${{ github.repository }}
         run: |
-          read -r C I S <<< "$(jq -r '.critical, .important, .suggestions' summary.json)"
           jq -n \
+            --slurpfile s summary.json \
             --arg repo "$REPO" --arg title "$PR_TITLE" --arg url "$PR_URL" \
-            --argjson c "$C" --argjson i "$I" --argjson s "$S" \
-            '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($c)  :warning: Important: \($i)  :bulb: Suggestions: \($s)\n\($url)")}' \
+            '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($s[0].critical)  :warning: Important: \($s[0].important)  :bulb: Suggestions: \($s[0].suggestions)\n\($url)")}' \
             > /tmp/slack-payload.json
+          cat /tmp/slack-payload.json
           curl -fsS -X POST -H 'Content-type: application/json' \
             --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"
