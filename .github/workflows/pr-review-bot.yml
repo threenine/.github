@@ -1,0 +1,166 @@
+name: PR review bot (reusable)
+
+# Reusable workflow that reviews an open pull request with the six
+# pr-review-toolkit reviewer agents (vendored in ./pr-review-bot/agents,
+# originally from anthropics/claude-plugins-official) driven by an Ollama
+# model via the Ollama CLI. It posts the full review as a PR comment and
+# sends a Slack summary. Call it from a repo's own caller workflow; see
+# .github/PR-REVIEW-BOT.md for setup.
+#
+# Triggers are decided by the CALLER (opened / reopened / ready_for_review),
+# never on synchronize, to keep model cost down.
+
+on:
+  workflow_call:
+    secrets:
+      SLACK_WEBHOOK_URL:
+        required: true
+    inputs:
+      ollama_host:
+        description: "Ollama base URL reachable from the runner (e.g. http://self-hosted-runner:11434)"
+        type: string
+        required: true
+      model:
+        description: "Ollama model for the review agents (cheaper local model keeps cost at ~zero)"
+        type: string
+        required: true
+      review_aspects:
+        description: "Aspects to review: all, or a subset like 'errors code'"
+        type: string
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout PR head with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+
+      - name: Compute review range (base...head)
+        id: range
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          BASE_SHA=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
+          git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -5 || true
+
+      - name: Install Ollama CLI
+        run: curl -fsSL https://ollama.com/install.sh | sh
+
+      - name: Pull review model
+        env:
+          OLLAMA_HOST: ${{ inputs.ollama_host }}
+        run: ollama pull "${{ inputs.model }}"
+
+      - name: Run the six reviewer agents over the PR range
+        # The stock /review-pr command reviews the working-tree `git diff`,
+        # which is empty in a clean CI checkout. Each vendored agent prompt
+        # is pointed at the committed range base...head instead. Agents only
+        # write files under review-out/; they never post anything.
+        env:
+          OLLAMA_HOST: ${{ inputs.ollama_host }}
+          MODEL: ${{ inputs.model }}
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ASPECTS: ${{ inputs.review_aspects }}
+        run: |
+          mkdir -p review-out
+          base_dir="$(pwd)/.github/pr-review-bot/agents"
+          for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier; do
+            case " ${ASPECTS} " in
+              *" all "*|*" ${agent} "*) ;;
+              *) continue ;;
+            esac
+            prompt="$(cat "${base_dir}/${agent}.md")"
+            {
+              echo "Scope: review ONLY the committed range ${BASE_SHA}...${HEAD_SHA}"
+              echo "(run: git diff ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
+              echo "Write your full report to review-out/${agent}.md"
+              echo "Do NOT post comments or messages anywhere; only write that file."
+              echo
+              echo "$prompt"
+            } > "/tmp/prompt-${agent}.md"
+            ollama run "$MODEL" --verbose "$(cat /tmp/prompt-${agent}.md)" > "review-out/${agent}.md"
+          done
+          ls -la review-out/
+
+      - name: Aggregate review and summary
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "# PR Review Summary"
+            echo
+            echo "Reviewed range: \`${BASE_SHA}...${HEAD_SHA}\`"
+            echo
+            for f in review-out/*.md; do
+              echo "## $(basename "$f" .md)"
+              echo
+              cat "$f"
+              echo
+            done
+          } > review.md
+          # Count severity findings across agent reports:
+          # Critical (90-100), Important (80-89), Suggestions (<80 mentions).
+          critical=$(grep -riE 'critical' review-out/ | wc -l)
+          important=$(grep -riE 'important' review-out/ | wc -l)
+          suggestions=$(grep -riE 'suggestion|nitpick|minor' review-out/ | wc -l)
+          jq -n --argjson c "$critical" --argjson i "$important" --argjson s "$suggestions" \
+            '{critical: $c, important: $i, suggestions: $s}' > summary.json
+          cat summary.json
+
+      - name: Upload review artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-${{ github.event.pull_request.number }}
+          path: |
+            review.md
+            summary.json
+            review-out/
+
+      - name: Post full review as a PR comment
+        # Plain step with a fixed destination: the review agents never post
+        # anything themselves, so a malicious diff cannot steer output.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## 🤖 Automated PR review"
+            echo
+            cat review.md
+          } > /tmp/pr-comment.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/pr-comment.md
+
+      - name: Post Slack summary
+        # Plain step with a fixed destination (the configured webhook).
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          read -r C I S <<< "$(jq -r '.critical, .important, .suggestions' summary.json)"
+          jq -n \
+            --arg repo "$REPO" --arg title "$PR_TITLE" --arg url "$PR_URL" \
+            --argjson c "$C" --argjson i "$I" --argjson s "$S" \
+            '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($c)  :warning: Important: \($i)  :bulb: Suggestions: \($s)\n\($url)")}' \
+            > /tmp/slack-payload.json
+          curl -fsS -X POST -H 'Content-type: application/json' \
+            --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"

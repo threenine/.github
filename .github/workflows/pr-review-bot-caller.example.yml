@@ -1,0 +1,22 @@
+# Example caller workflow — copy this file into the opted-in repository as
+# .github/workflows/pr-review-bot.yml (remove the .example suffix).
+# Setup, runner and secret requirements are documented in
+# .github/PR-REVIEW-BOT.md in threenine/.github.
+name: PR review bot
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: [self-hosted, linux]   # runner that can reach the Ollama host
+    uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
+    secrets: inherit
+    with:
+      ollama_host: "http://localhost:11434"  # Ollama reachable from this runner
+      model: "gemma4"                          # local model for the six agents
+      # review_aspects: "errors code"          # default "all"
