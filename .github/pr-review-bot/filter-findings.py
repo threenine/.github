@@ -15,9 +15,13 @@ for ln in lines:
     if m:
         if keep and seen: out.append("")
         keep = False
-        fm = re.search(r'[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+', m.group(1))
+        body = m.group(1)
+        fm = re.search(r'[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+(?=:?[0-9]*)', body)
         if fm:
             f = fm.group(0).strip('`*')
+            # strip a leading "file:" prefix some models emit
+            f = re.sub(r'^(file|path|location)[:\s]*', '', f, flags=re.I)
+            f = f.strip('`*')
             if f in diffs: keep, seen = True, True
         if keep: out.append(ln)
         continue
