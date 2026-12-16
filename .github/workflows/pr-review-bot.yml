@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   review:
-    runs-on: ${{ fromJSON(format('[{0}]', inputs.runner_labels)) }}
+    runs-on: ${{ fromJSON(format('["{0}"]', join(split(inputs.runner_labels, ','), '","'))) }}
     permissions:
       contents: read
       pull-requests: write
