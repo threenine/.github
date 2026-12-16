@@ -30,10 +30,10 @@ on:
         required: false
         default: "all"
       runner_labels:
-        description: "Comma-separated runner label list for the review job (e.g. self-hosted,linux,ollama)"
+        description: "JSON array of runner labels for the review job (e.g. [\"self-hosted\",\"linux\",\"ollama\"])"
         type: string
         required: false
-        default: "ubuntu-latest"
+        default: '["ubuntu-latest"]'
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   review:
-    runs-on: ${{ fromJSON(format('["{0}"]', join(split(inputs.runner_labels, ','), '","'))) }}
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
     permissions:
       contents: read
       pull-requests: write
