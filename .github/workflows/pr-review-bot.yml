@@ -65,8 +65,14 @@ jobs:
           echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
           git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -5 || true
 
-      - name: Install Ollama CLI
-        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Install Ollama CLI (if missing)
+        # The self-hosted runner already runs Ollama; only install the CLI
+        # binary when it is absent (GitHub-hosted runners).
+        run: |
+          if ! command -v ollama >/dev/null 2>&1; then
+            curl -fsSL https://ollama.com/install.sh | sh
+          fi
+          ollama --version
 
       - name: Pull review model
         env:
