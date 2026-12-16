@@ -1,0 +1,19 @@
+# Example caller workflow — copy this file into the opted-in repository as
+# .github/workflows/pr-review-bot.yml (remove the .example suffix).
+# Setup and secrets are documented in .github/PR-REVIEW-BOT.md in threenine/.github.
+name: PR review bot
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
+    secrets: inherit
+    # with:
+    #   review_aspects: "errors code"   # default "all"
+    #   model: "claude-haiku-4-5"        # default cheaper CI model

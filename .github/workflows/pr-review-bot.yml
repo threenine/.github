@@ -1,0 +1,133 @@
+name: PR review bot (reusable)
+
+# Reusable workflow that runs the /review-pr command from the
+# pr-review-toolkit plugin (anthropics/claude-plugins-official) against an
+# open pull request, posts the full review as a PR comment and sends a
+# Slack summary. Call it from a repo's own caller workflow; see
+# .github/PR-REVIEW-BOT.md for setup.
+#
+# Triggers are decided by the CALLER (opened / reopened / ready_for_review),
+# never on synchronize, to keep AI cost down.
+
+on:
+  workflow_call:
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: true
+      SLACK_WEBHOOK_URL:
+        required: true
+    inputs:
+      review_aspects:
+        description: "Review aspects passed to /review-pr (default: all)"
+        type: string
+        required: false
+        default: "all"
+      model:
+        description: "Model for claude -p (a cheaper model keeps CI cost down)"
+        type: string
+        required: false
+        default: "claude-haiku-4-5"
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout PR head with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+
+      - name: Compute review range (base...head)
+        id: range
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          BASE_SHA=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
+          git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -5 || true
+
+      - name: Install Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Add pr-review-toolkit plugin
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          claude plugin marketplace add anthropics/claude-plugins-official
+          claude plugin install pr-review-toolkit@claude-plugins-official
+
+      - name: Run /review-pr over the PR range and write artifacts
+        # The stock skill reviews the working-tree `git diff`, which is empty
+        # in a clean CI checkout. This wrapper reviews the PR range
+        # base...head instead, and only writes review.md / summary.json.
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ASPECTS: ${{ inputs.review_aspects }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          cat > /tmp/review-wrapper.md <<'EOF'
+          Run the /pr-review-toolkit:review-pr command with arguments "$ASPECTS".
+          Scope the review to the committed range ${BASE_SHA}...${HEAD_SHA}
+          (use `git diff ${BASE_SHA}...${HEAD_SHA}` and the files it lists),
+          NOT the working-tree git diff, which is empty in this checkout.
+          When finished, write the full review to review.md and a JSON file
+          summary.json shaped as:
+          {"critical": N, "important": N, "suggestions": N, "strengths": N}
+          Do NOT post any comments or messages yourself; only write those two files.
+          EOF
+          claude -p --model "$MODEL" --allowedTools "Bash,Glob,Grep,Read,Task" \
+            "$(cat /tmp/review-wrapper.md)"
+          test -s review.md
+          test -s summary.json
+
+      - name: Upload review artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-${{ github.event.pull_request.number }}
+          path: |
+            review.md
+            summary.json
+
+      - name: Post full review as a PR comment
+        # Plain step with a fixed destination: Claude never posts anything,
+        # so a malicious diff cannot steer where output goes.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## 🤖 Automated PR review (/review-pr)"
+            echo
+            cat review.md
+          } > /tmp/pr-comment.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/pr-comment.md
+
+      - name: Post Slack summary
+        # Plain step with a fixed destination (the configured webhook).
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          read -r C I S <<< "$(jq -r '.critical, .important, .suggestions' summary.json)"
+          jq -n \
+            --arg repo "$REPO" --arg title "$PR_TITLE" --arg url "$PR_URL" \
+            --argjson c "$C" --argjson i "$I" --argjson s "$S" \
+            '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($c)  :warning: Important: \($i)  :bulb: Suggestions: \($s)\n\($url)")}' \
+            > /tmp/slack-payload.json
+          curl -fsS -X POST -H 'Content-type: application/json' \
+            --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"
