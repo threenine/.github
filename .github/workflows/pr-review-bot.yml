@@ -61,7 +61,7 @@ jobs:
           ref: main
           path: .pr-review-bot
           sparse-checkout: |
-            .github/pr-review-bot/agents
+            .github/pr-review-bot
 
       - name: Compute review range (base...head)
         id: range
@@ -131,6 +131,8 @@ jobs:
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # Files actually changed in this PR — used to drop hallucinated refs.
+          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
           # Keep only substantive report lines: drop blank runs, thinking
           # remnants and prompt echoes. Headings and bullet/table rows stay.
           clean() {
@@ -159,7 +161,11 @@ jobs:
             {
               echo "### $agent — $c critical, $i important, $s suggestions"
               echo
-              clean "$f" | grep -vE '^#' | head -60
+              # Keep bullets (with their code blocks) only when the referenced
+              # file exists in this PR's diff; drops hallucinated file:line refs.
+              DIFFS="$(cat /tmp/changed-files.txt)" \
+                python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" \
+                | grep -vE '^#' | head -60
               echo
             } >> review.md
           done
