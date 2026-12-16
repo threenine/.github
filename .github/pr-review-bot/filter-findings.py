@@ -19,10 +19,12 @@ for ln in lines:
         fm = re.search(r'[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+(?=:?[0-9]*)', body)
         if fm:
             f = fm.group(0).strip('`*')
-            # strip a leading "file:" prefix some models emit
-            f = re.sub(r'^(file|path|location)[:\s]*', '', f, flags=re.I)
-            f = f.strip('`*')
-            if f in diffs: keep, seen = True, True
+            # strip a leading "file:"/"path:" prefix some models emit
+            f = re.sub(r'^(file|path|location)[:\s]*', '', f, flags=re.I).strip('`*')
+            cands = {f}
+            for d in diffs:
+                if f in d or d in f: cands.add(d)
+            if cands & diffs: keep, seen = True, True
         if keep: out.append(ln)
         continue
     if keep and ln.strip(): out.append(ln)
