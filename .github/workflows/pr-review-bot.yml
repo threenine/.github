@@ -136,7 +136,7 @@ jobs:
         # write files under review-out/; they never post anything.
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
-          # MODEL is set to the -ctx variant by GITHUB_ENV in the pull step
+          MODEL: ${{ inputs.model }}
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ASPECTS: ${{ inputs.review_aspects }}
