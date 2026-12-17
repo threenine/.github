@@ -180,7 +180,7 @@ jobs:
               fi
               cat "${base_dir}/${agent}.md"
             } > "/tmp/prompt-${agent}.md"
-            if ! ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" 2>/tmp/ollama-${agent}.err \
+            if ! ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" --options '{"num_ctx": 131072}' 2>/tmp/ollama-${agent}.err \
               | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g' \
               > "review-out/${agent}.md"; then
               echo "WARN: ollama run failed for ${agent} (exit $?); stderr:" >&2
