@@ -97,6 +97,28 @@ def render(agent: str, text: str) -> list[str]:
     return out
 
 
+def cap_preserving_checklist(text: str, budget: int) -> str:
+    """Cap at `budget` chars, but never cut the ticket-checker checklist:
+    if over budget, truncate the reviewer sections (after the checklist)."""
+    if len(text) <= budget:
+        return text
+    lines = text.split("\n")
+    idx = [i for i, l in enumerate(lines) if l.startswith("### ")]
+    tc_start = next((i for i in idx if "ticket-checker" in lines[i]), None)
+    if tc_start is None:
+        return text[: budget - 60] + "\n\n...truncated; full report in the run artifacts."
+    tc_end = next((i for i in idx if i > tc_start), len(lines))
+    head = lines[:tc_start]
+    tc = lines[tc_start:tc_end]
+    rest = lines[tc_end:]
+    fixed = "\n".join(head + tc)
+    room = budget - len(fixed) - 80
+    if room > 2000:
+        tail = "\n".join(rest)[:room] + "\n\n...truncated; full report in the run artifacts."
+        return fixed + "\n" + tail
+    return fixed + "\n\n...reviewer sections truncated; full report in the run artifacts."
+
+
 def main() -> None:
     review_dir = sys.argv[1]
     out: list[str] = []
@@ -105,7 +127,10 @@ def main() -> None:
     out.append(f"Reviewed `{base_sha}...{head_sha}` with local agents (code, silent failures, tests, ticket checklist). Changed code is shown from the actual diff.")
     out.append("")
     total_c = total_i = total_s = 0
-    for fn in sorted(os.listdir(review_dir)):
+    files = sorted(os.listdir(review_dir))
+    # ticket-checker first so its checklist is never truncated away
+    files.sort(key=lambda f: 0 if f == "ticket-checker.md" else 1)
+    for fn in files:
         if not fn.endswith(".md"):
             continue
         agent = fn[:-3]
@@ -122,12 +147,14 @@ def main() -> None:
             # checklist lines are top-level bullets; show them all (they are the point)
             out.extend(body or ["(no linked issue found for this PR)"])
         else:
-            out.extend(body[:80] or ["(no findings)"])
+            out.extend(body[:30] or ["(no findings)"])  # keep comment small; checklist renders in full
         out.append("")
     scoreboard = f"**Findings: 🔴 {total_c} critical · 🟡 {total_i} important · 💡 {total_s} suggestions**"
     out.insert(3, scoreboard)
     out.insert(4, "")
-    print("\n".join(out))
+    text = "\n".join(out)
+    text = cap_preserving_checklist(text, budget=50000)
+    print(text)
     with open("/tmp/summary-counts.json", "w") as fh:
         import json
         json.dump({"critical": total_c, "important": total_i, "suggestions": total_s}, fh)
