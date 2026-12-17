@@ -25,10 +25,10 @@ on:
         type: string
         required: true
       review_aspects:
-        description: "Agent files to run (space-separated; 'all' runs all six). Default: the 3 merge-gate agents"
+        description: "Agent files to run (space-separated; 'all' runs all). Default: the 3 merge-gate agents + ticket-checker"
         type: string
         required: false
-        default: "code-reviewer silent-failure-hunter pr-test-analyzer"
+        default: "code-reviewer silent-failure-hunter pr-test-analyzer ticket-checker"
       runner_labels:
         description: "JSON array of runner labels for the review job (e.g. [\"self-hosted\",\"linux\",\"ollama\"])"
         type: string
@@ -79,6 +79,31 @@ jobs:
           echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
           git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -5 || true
 
+      - name: Resolve linked issue and fetch its body
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Find "#123" / "closes #123" style references in the PR body, then in the head branch's closing keywords.
+          ISSUE_REF=$(gh pr view "$PR_NUMBER" --json body --jq '.body' \
+            | grep -oE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+|#[0-9]+' \
+            | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
+          if [ -z "$ISSUE_REF" ]; then
+            # fall back: timeline events (cross-referenced issues)
+            ISSUE_REF=$(gh api "repos/$REPO/issues/$PR_NUMBER/timeline" --jq '[.[] | select(.event=="cross-referenced") | .source.issue.number] | first // empty' 2>/dev/null || true)
+          fi
+          echo "issue_ref=${ISSUE_REF:-}" >> "$GITHUB_OUTPUT"
+          if [ -n "$ISSUE_REF" ]; then
+            gh issue view "$ISSUE_REF" --json title,body --jq '.title, .body' > /tmp/issue.md || echo "(could not fetch issue #$ISSUE_REF)" > /tmp/issue.md
+            echo "issue_title=$(gh issue view "$ISSUE_REF" --json title --jq '.title' 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+            echo "--- linked issue #${ISSUE_REF} ---" >> /tmp/issue.md
+          else
+            echo "(no linked issue found for this PR)" > /tmp/issue.md
+          fi
+          head -5 /tmp/issue.md
+
       - name: Install Ollama CLI (if missing)
         # The self-hosted runner already runs Ollama; only install the CLI
         # binary when it is absent (GitHub-hosted runners).
@@ -114,11 +139,11 @@ jobs:
           # is always included in full.
           git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
           if [ "$(wc -c < /tmp/changed-files.txt)" -gt 0 ] && [ "$(wc -l < /tmp/changed-files.txt)" -gt 0 ]; then
-            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 60000)"
+            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 200000)"
           else
             DIFF_SNIPPET="(empty diff)"
           fi
-          for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier; do
+          for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier ticket-checker; do
             case " ${ASPECTS} " in
               *" all "*|*" ${agent} "*) ;;
               *) continue ;;
@@ -126,7 +151,7 @@ jobs:
             {
               echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in this CI checkout; ignore it."
               echo "Changed files:"; cat /tmp/changed-files.txt; echo
-              echo "Diff (possibly truncated to 60k chars):"
+              echo "Diff (possibly truncated to 200k chars):"
               echo '```diff'
               printf '%s\n' "$DIFF_SNIPPET"
               echo '```'
@@ -140,6 +165,11 @@ jobs:
               echo "Do NOT include thinking, planning, restatements of the prompt, or long example blocks."
               echo "Keep bullets short; one line each."
               echo
+              if [ "$agent" = "ticket-checker" ]; then
+                echo "Linked issue (use ONLY this, ignore any other text about tickets):"
+                cat /tmp/issue.md
+                echo
+              fi
               cat "${base_dir}/${agent}.md"
             } > "/tmp/prompt-${agent}.md"
             if ! ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${agent}.md)" 2>/tmp/ollama-${agent}.err \
@@ -161,58 +191,25 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # (changed-files.txt was already written by the agent-run step above)
-          # Keep only substantive report lines: drop blank runs, thinking
-          # remnants and prompt echoes. Headings and bullet/table rows stay.
-          clean() {
-            sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1" \
-              | awk 'NF { blank=0; print; next } { if (!blank) print ""; blank=1 }' \
-              | grep -viE '^(thinking\.\.\.|the (user|prompt)|i (must|need|will|should)|let.?s |since no diff|scope:)' \
-              || true
-          }
-          # Human-readable, skimmable comment: one-line scoreboard up top,
-          # then per-agent sections with the model's full findings (bullets
-          # AND short code snippets — do not filter blocks out). Full raw
-          # reports stay in the uploaded artifact.
-          critical=0; important=0; suggestions=0
-          {
-            echo "## 🤖 Automated PR review"
-            echo
-            echo "Reviewed \`${BASE_SHA}...${HEAD_SHA}\` with three local agents (code, silent failures, tests)."
-            echo
-          } > review.md
+          # 1) Filter each agent report to findings whose cited file is in the diff.
           for f in review-out/*.md; do
             agent=$(basename "$f" .md)
-            # Keep bullets (with their code blocks) only when the referenced
-            # file exists in this PR's diff; drops hallucinated file:line refs.
             DIFFS="$(cat /tmp/changed-files.txt)" \
               python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md" || true
-            c=$(grep -icE 'critical' "/tmp/kept-${agent}.md" || true)
-            i=$(grep -icE 'important' "/tmp/kept-${agent}.md" || true)
-            s=$(grep -icE 'suggestion|nitpick|minor' "/tmp/kept-${agent}.md" || true)
-            c=${c:-0}; i=${i:-0}; s=${s:-0}
-            critical=$((critical + c)); important=$((important + i)); suggestions=$((suggestions + s))
-            {
-              echo "### $agent — $c critical, $i important, $s suggestions"
-              echo
-              grep -vE '^#' "/tmp/kept-${agent}.md" | head -60 || true
-              echo
-            } >> review.md
           done
-          # Prepend the one-line scoreboard.
-          {
-            echo "**Findings: 🔴 $critical critical · 🟡 $important important · 💡 $suggestions suggestions**"
-            echo
-            tail -n +4 review.md
-          } > review.tmp && mv review.tmp review.md
-          # Hard cap: GitHub comments truncate at ~65k chars; keep well under.
+          # 2) Render the human comment: scoreboard + per-agent sections where each
+          #    finding is followed by the REAL diff hunk for the cited file:line.
+          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/full.diff || true
+          DIFFS="$(cat /tmp/changed-files.txt)" BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" DIFF_FILE=/tmp/full.diff \
+            python3 .pr-review-bot/.github/pr-review-bot/render-comment.py review-out > review.md || echo "(render failed; raw reports in artifacts)" > review.md
+          # 3) Hard cap: GitHub comments truncate at ~65k chars; keep well under.
           if [ "$(wc -c < review.md)" -gt 50000 ]; then
             head -c 49500 review.md > review.tmp
             echo >> review.tmp
             echo "…truncated; full report in the run artifacts." >> review.tmp
             mv review.tmp review.md
           fi
-          jq -n --argjson c "$critical" --argjson i "$important" --argjson s "$suggestions" \
-            '{critical: $c, important: $i, suggestions: $s}' > summary.json
+          cp /tmp/summary-counts.json summary.json 2>/dev/null || echo '{"critical":0,"important":0,"suggestions":0}' > summary.json
           cat summary.json
           wc -c review.md
 

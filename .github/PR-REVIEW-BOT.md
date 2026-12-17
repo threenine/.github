@@ -23,11 +23,18 @@ it skips draft PRs.
   [`.github/workflows/pr-review-bot.yml`](./workflows/pr-review-bot.yml) in
   this repository (`threenine/.github`).
 - On the runner, the Ollama CLI pulls the configured model from a reachable
-  Ollama host and each of the six vendored agent prompts is run over the PR
-  range `base...head`. Agents only write files under `review-out/`; plain
+  Ollama host and each agent prompt is run with the PR diff **inlined**
+  (`ollama run` cannot execute `git diff` itself) over the range
+  `base...head`. Agents only write files under `review-out/`; plain
   workflow steps then aggregate `review.md` / `summary.json` and post the PR
   comment and the Slack message to fixed destinations, so a malicious diff
   cannot redirect the output.
+- The PR comment shows, next to each finding, the **actual changed diff hunk**
+  for the cited `file:line` (rendered by `render-comment.py`), not a model
+  paraphrase. Raw agent reports stay in the run artifact.
+- If the PR body links an issue (`#123` / "closes #123"), the `ticket-checker`
+  agent checks each checklist/plan item in that issue against the diff and
+  marks it DONE / PARTIAL / NOT DONE.
 
 ## Infrastructure requirements
 
@@ -88,7 +95,7 @@ WebHooks*, then paste the URL as the secret value.
 | --- | --- | --- | --- |
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
 | `model` | yes | — | Ollama model to run the agents with (e.g. `gemma4`, `qwen4`) |
-| `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer` | Space-separated agent files; `all` runs all six (incl. code-simplifier) |
+| `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer ticket-checker` | Space-separated agent files; `all` runs everything. `ticket-checker` verifies the linked issue's checklist items against the diff |
 | `auto_approve` | no | `false` | `true` = approve the PR when the review finds 0 critical and 0 important issues |
 | `runner_labels` | no | `["ubuntu-latest"]` | JSON array of runner labels, e.g. `["self-hosted","linux","ollama"]` |
 
