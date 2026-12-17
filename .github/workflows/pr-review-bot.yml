@@ -116,12 +116,18 @@ jobs:
           fi
           ollama --version
 
-      - name: Pull review model
+      - name: Ensure review model exists (create -ctx variant from base if missing)
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
+          MODEL: ${{ inputs.model }}
         run: |
-          ollama pull "${{ inputs.model }}"
-          echo "model=${{ inputs.model }}" >> "$GITHUB_ENV"
+          if ! ollama list | grep -q "^${MODEL} "; then
+            base="${MODEL%-ctx*}"
+            ollama pull "$base"
+            printf 'FROM %s\nPARAMETER num_ctx 131072\n' "$base" > /tmp/ctx.modelfile
+            ollama create "$MODEL" -f /tmp/ctx.modelfile
+          fi
+          echo "model=${MODEL}" >> "$GITHUB_ENV"
 
       - name: Run the six reviewer agents over the PR range
         # The stock /review-pr command reviews the working-tree `git diff`,
