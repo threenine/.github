@@ -116,10 +116,18 @@ jobs:
           fi
           ollama --version
 
-      - name: Pull review model
+      - name: Pull review model (and a num_ctx=131072 variant)
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
-        run: ollama pull "${{ inputs.model }}"
+        run: |
+          ollama pull "${{ inputs.model }}"
+          MODEL="${{ inputs.model }}"
+          if ! ollama list | grep -q "${MODEL}-ctx"; then
+            printf 'FROM %s\nPARAMETER num_ctx 131072\n' "$MODEL" > /tmp/ctx.modelfile
+            ollama create "${MODEL}-ctx" -f /tmp/ctx.modelfile
+          fi
+          MODEL="${MODEL}-ctx"
+          echo "model=${MODEL}" >> "$GITHUB_ENV"
 
       - name: Run the six reviewer agents over the PR range
         # The stock /review-pr command reviews the working-tree `git diff`,
@@ -128,11 +136,10 @@ jobs:
         # write files under review-out/; they never post anything.
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
-          MODEL: ${{ inputs.model }}
+          # MODEL is set to the -ctx variant by GITHUB_ENV in the pull step
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ASPECTS: ${{ inputs.review_aspects }}
-          OLLAMA_CONTEXT_LENGTH: "131072"
         run: |
           mkdir -p review-out
           base_dir="$(pwd)/.pr-review-bot/.github/pr-review-bot/agents"
