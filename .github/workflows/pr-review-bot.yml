@@ -165,8 +165,9 @@ jobs:
               echo "Diff (possibly truncated to 120k chars):"
               echo '```diff'
               if [ "$agent" = "ticket-checker" ]; then
+                # ticket-checker needs file lists + signatures, not full hunks: 24k is plenty
                 printf '%s\n' "$DIFF_SNIPPET" > /tmp/diffpart.txt
-                head -c 60000 /tmp/diffpart.txt
+                head -c 24000 /tmp/diffpart.txt
               else
                 printf '%s\n' "$DIFF_SNIPPET"
               fi
