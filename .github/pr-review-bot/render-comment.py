@@ -229,8 +229,13 @@ def main() -> None:
         out.append("")
         body = render(agent, text)
         if agent == "ticket-checker":
-            # checklist lines are top-level bullets; show them all (they are the point)
-            out.extend(body or ["(no linked issue found for this PR)"])
+            if os.path.exists("/tmp/issuesummary.json") and os.path.getsize("/tmp/issuesummary.json") > 2:
+                pass  # handled by workflow note; keep the audit but trim to verdicts only
+            verdict_lines = [ln for ln in text.split("\n") if re.match(r"^\s*-\s*\[[x ~]\]", ln)]
+            if verdict_lines:
+                out.extend(verdict_lines)
+            else:
+                out.extend(body or ["(no linked issue found for this PR)"])
         else:
             out.extend(body[:30] or ["(no findings)"])  # keep comment small; checklist renders in full
         out.append("")
