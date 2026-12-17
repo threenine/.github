@@ -142,7 +142,7 @@ jobs:
           # is always included in full.
           git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
           if [ "$(wc -c < /tmp/changed-files.txt)" -gt 0 ] && [ "$(wc -l < /tmp/changed-files.txt)" -gt 0 ]; then
-            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 200000)"
+            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 120000)"
           else
             DIFF_SNIPPET="(empty diff)"
           fi
@@ -154,9 +154,13 @@ jobs:
             {
               echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in this CI checkout; ignore it."
               echo "Changed files:"; cat /tmp/changed-files.txt; echo
-              echo "Diff (possibly truncated to 200k chars):"
+              echo "Diff (possibly truncated to 120k chars):"
               echo '```diff'
-              printf '%s\n' "$DIFF_SNIPPET"
+              if [ "$agent" = "ticket-checker" ]; then
+                printf '%s\n' "$DIFF_SNIPPET" | head -c 60000
+              else
+                printf '%s\n' "$DIFF_SNIPPET"
+              fi
               echo '```'
               echo
               echo "Write your report to review-out/${agent}.md"
@@ -169,6 +173,7 @@ jobs:
               echo "Keep bullets short; one line each."
               echo
               if [ "$agent" = "ticket-checker" ]; then
+                # Smaller diff slice for the ticket checker: issue body + 60k of diff fits the context.
                 echo "Linked issue (use ONLY this, ignore any other text about tickets):"
                 cat /tmp/issue.md
                 echo
