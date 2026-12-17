@@ -75,6 +75,11 @@ def render(agent: str, text: str) -> list[str]:
         m = BULLET.match(ln)
         if m:
             body = m.group(1)
+            if re.match(r"^\[[ xX~]\]", body):
+                # a ticket checklist item: shown as is, without a diff hunk
+                out.append("- " + body)
+                keep = False
+                continue
             cm = CITE.search(body)
             if cm:
                 f = re.sub(r"^(file|path|location)[:\s]*", "", cm.group(1), flags=re.I).strip("`*")
@@ -95,6 +100,84 @@ def render(agent: str, text: str) -> list[str]:
         if keep and ln.strip():
             out.append(ln)
     return out
+
+
+def unwrap_report(text: str) -> str:
+    """Drop a fence some models wrap the whole report in (```markdown ... ```).
+
+    Left in, it shifts every later fence, so findings read as code and are lost.
+    """
+    lines = text.strip("\n").split("\n")
+    if (
+        len(lines) >= 2
+        and re.match(r"^```\s*(markdown|md)?\s*$", lines[0], re.I)
+        and lines[-1].strip() == "```"
+    ):
+        return "\n".join(lines[1:-1])
+    return text
+
+
+# A finding is a top-level bullet under a severity heading ("## Critical",
+# "### Important", "**Suggestions:**"). Any other heading ends the section.
+HEADING = re.compile(r"^\s*#{1,6}\s")
+SEVERITY_LINE = re.compile(
+    r"^\s*(?:#{1,6}\s*\**\s*(critical|important|suggestions?|nitpicks?|minor)\b.*"
+    r"|\*\*\s*(critical|important|suggestions?|nitpicks?|minor)\b[^*]*\*\*:?)\s*$",
+    re.I,
+)
+SEVERITY_KEY = {"critical": "critical", "important": "important"}
+FINDING = re.compile(r"^ ?[-*]\s+(.*)$")
+# "- None.", "- None: the new code is covered by ...", "- No findings"
+NOTHING = re.compile(
+    r"^[\s*_`]*(none|nothing|no\s+(?:findings?|issues?|problems?)|n/?a)\b", re.I
+)
+
+
+def cites_changed_file(body: str) -> bool:
+    cm = CITE.search(body)
+    if not cm:
+        return False
+    f = re.sub(r"^(file|path|location)[:\s]*", "", cm.group(1), flags=re.I).strip("`*")
+    return any(f == c or f in c or c in f for c in changed if c)
+
+
+def count_findings(text: str, require_citation: bool) -> dict[str, int]:
+    """Count the findings in a raw agent report by the section they sit in.
+
+    Counting the words "critical" or "important" anywhere in the text both
+    missed findings that never used the word and counted a "None" bullet, or a
+    finding that mentions criticality, as one; the approval decision rests on
+    these numbers.
+    """
+    counts = {"critical": 0, "important": 0, "suggestions": 0}
+    severity = None
+    inblock = False
+    for ln in text.split("\n"):
+        if ln.startswith("```"):
+            inblock = not inblock
+            continue
+        if inblock:
+            continue
+        m = SEVERITY_LINE.match(ln)
+        if m:
+            word = (m.group(1) or m.group(2)).lower()
+            severity = SEVERITY_KEY.get(word, "suggestions")
+            continue
+        if HEADING.match(ln):
+            severity = None
+            continue
+        if severity is None:
+            continue
+        fm = FINDING.match(ln)
+        if not fm:
+            continue
+        body = fm.group(1)
+        if NOTHING.match(body):
+            continue
+        if require_citation and not cites_changed_file(body):
+            continue  # the hallucination filter drops it from the comment too
+        counts[severity] += 1
+    return counts
 
 
 def cap_preserving_checklist(text: str, budget: int) -> str:
@@ -136,9 +219,11 @@ def main() -> None:
         agent = fn[:-3]
         kept_path = f"/tmp/kept-{agent}.md"
         text = open(kept_path).read() if os.path.exists(kept_path) else open(os.path.join(review_dir, fn)).read()
-        c = len(re.findall(r"(?i)critical", text))
-        i = len(re.findall(r"(?i)important", text))
-        s = len(re.findall(r"(?i)suggestion|nitpick|minor", text))
+        text = unwrap_report(text)
+        # Count from the raw report: the kept copy has lost its headings.
+        raw = unwrap_report(open(os.path.join(review_dir, fn)).read())
+        counts = count_findings(raw, require_citation=agent != "ticket-checker")
+        c, i, s = counts["critical"], counts["important"], counts["suggestions"]
         total_c += c; total_i += i; total_s += s
         out.append(f"### {agent} — {c} critical, {i} important, {s} suggestions")
         out.append("")
