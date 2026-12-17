@@ -107,19 +107,36 @@ jobs:
         run: |
           mkdir -p review-out
           base_dir="$(pwd)/.pr-review-bot/.github/pr-review-bot/agents"
+          # Inline the diff into the prompt: `ollama run` does not execute
+          # commands, so "run git diff ..." would leave the model without the
+          # diff and it would report nothing (or hallucinate). Cap the diff so
+          # a huge PR cannot blow the context window; the changed-file list
+          # is always included in full.
+          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
+          if [ "$(wc -c < /tmp/changed-files.txt)" -gt 0 ] && [ "$(wc -l < /tmp/changed-files.txt)" -gt 0 ]; then
+            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 60000)"
+          else
+            DIFF_SNIPPET="(empty diff)"
+          fi
           for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier; do
             case " ${ASPECTS} " in
               *" all "*|*" ${agent} "*) ;;
               *) continue ;;
             esac
             {
-              echo "Scope: review ONLY the committed range ${BASE_SHA}...${HEAD_SHA}"
-              echo "(run: git diff ${BASE_SHA}...${HEAD_SHA} and read those files). The working-tree git diff is empty in CI; ignore it."
+              echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in this CI checkout; ignore it."
+              echo "Changed files:"; cat /tmp/changed-files.txt; echo
+              echo "Diff (possibly truncated to 60k chars):"
+              echo '```diff'
+              printf '%s\n' "$DIFF_SNIPPET"
+              echo '```'
+              echo
               echo "Write your report to review-out/${agent}.md"
               echo "Do NOT post comments or messages anywhere; only write that file."
               echo "For each finding: one bullet \`- file:line — what is wrong\`, then a SHORT fenced code block"
               echo "showing the offending code (3-8 lines) and, where useful, the fix."
-              echo "Report ONLY the findings, grouped Critical / Important / Suggestions."
+              echo "Report ONLY findings that appear in this diff, grouped Critical / Important / Suggestions."
+              echo "If the diff shows no issues, say so explicitly — do not invent findings."
               echo "Do NOT include thinking, planning, restatements of the prompt, or long example blocks."
               echo "Keep bullets short; one line each."
               echo
@@ -143,8 +160,7 @@ jobs:
           BASE_SHA: ${{ steps.range.outputs.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Files actually changed in this PR — used to drop hallucinated refs.
-          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
+          # (changed-files.txt was already written by the agent-run step above)
           # Keep only substantive report lines: drop blank runs, thinking
           # remnants and prompt echoes. Headings and bullet/table rows stay.
           clean() {
