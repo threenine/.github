@@ -98,6 +98,11 @@ jobs:
             ISSUE_REF=$(gh api "repos/$REPO/issues/$PR_NUMBER/timeline" --jq '[.[] | select(.event=="cross-referenced") | .source.issue.number] | first // empty' 2>/dev/null || true)
           fi
           echo "issue_ref=${ISSUE_REF:-}" >> "$GITHUB_OUTPUT"
+          # Final fallback: GitHub's own linked-issue detection on the PR.
+          if [ -z "$ISSUE_REF" ]; then
+            ISSUE_REF=$(gh api graphql -f query='query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){closingIssuesReferences(first:5){nodes{number}}}}}' -F owner="${REPO%/*}" -F repo="${REPO#*/}" -F n="$PR_NUMBER" --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[0].number // empty' 2>/dev/null || true)
+            echo "issue_ref=${ISSUE_REF:-}" >> "$GITHUB_OUTPUT"
+          fi
           if [ -n "$ISSUE_REF" ]; then
             gh issue view "$ISSUE_REF" --json title,body --jq '.title, .body' > /tmp/issue.md || echo "(could not fetch issue #$ISSUE_REF)" > /tmp/issue.md
             echo "issue_title=$(gh issue view "$ISSUE_REF" --json title --jq '.title' 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
