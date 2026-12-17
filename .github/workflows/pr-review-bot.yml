@@ -116,18 +116,12 @@ jobs:
           fi
           ollama --version
 
-      - name: Pull review model (and a num_ctx=131072 variant)
+      - name: Pull review model
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
         run: |
           ollama pull "${{ inputs.model }}"
-          MODEL="${{ inputs.model }}"
-          if ! ollama list | grep -q "${MODEL}-ctx"; then
-            printf 'FROM %s\nPARAMETER num_ctx 131072\n' "$MODEL" > /tmp/ctx.modelfile
-            ollama create "${MODEL}-ctx" -f /tmp/ctx.modelfile
-          fi
-          MODEL="${MODEL}-ctx"
-          echo "model=${MODEL}" >> "$GITHUB_ENV"
+          echo "model=${{ inputs.model }}" >> "$GITHUB_ENV"
 
       - name: Run the six reviewer agents over the PR range
         # The stock /review-pr command reviews the working-tree `git diff`,
