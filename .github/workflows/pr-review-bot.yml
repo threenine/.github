@@ -86,10 +86,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          # Find "#123" / "closes #123" style references in the PR body, then in the head branch's closing keywords.
+          # Prefer closing keywords (fixes/closes/resolves #N), else first #N in the body.
           ISSUE_REF=$(gh pr view "$PR_NUMBER" --json body --jq '.body' \
-            | grep -oE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+|#[0-9]+' \
-            | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
+            | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+          if [ -z "$ISSUE_REF" ]; then
+            ISSUE_REF=$(gh pr view "$PR_NUMBER" --json body --jq '.body' \
+              | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
+          fi
           if [ -z "$ISSUE_REF" ]; then
             # fall back: timeline events (cross-referenced issues)
             ISSUE_REF=$(gh api "repos/$REPO/issues/$PR_NUMBER/timeline" --jq '[.[] | select(.event=="cross-referenced") | .source.issue.number] | first // empty' 2>/dev/null || true)
