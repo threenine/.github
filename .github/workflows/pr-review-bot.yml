@@ -211,8 +211,12 @@ jobs:
           # 1) Filter each agent report to findings whose cited file is in the diff.
           for f in review-out/*.md; do
             agent=$(basename "$f" .md)
-            DIFFS="$(cat /tmp/changed-files.txt)" \
-              python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md" || true
+            if [ "$agent" = "ticket-checker" ]; then
+              cp "$f" "/tmp/kept-${agent}.md"   # checklist output is not diff-filtered
+            else
+              DIFFS="$(cat /tmp/changed-files.txt)" \
+                python3 .pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept-${agent}.md" || true
+            fi
           done
           # 2) Render the human comment: scoreboard + per-agent sections where each
           #    finding is followed by the REAL diff hunk for the cited file:line.

@@ -118,7 +118,11 @@ def main() -> None:
         out.append(f"### {agent} — {c} critical, {i} important, {s} suggestions")
         out.append("")
         body = render(agent, text)
-        out.extend(body[:80] or ["(no findings)"])
+        if agent == "ticket-checker":
+            # checklist lines are top-level bullets; show them all (they are the point)
+            out.extend(body or ["(no linked issue found for this PR)"])
+        else:
+            out.extend(body[:80] or ["(no findings)"])
         out.append("")
     scoreboard = f"**Findings: 🔴 {total_c} critical · 🟡 {total_i} important · 💡 {total_s} suggestions**"
     out.insert(3, scoreboard)
