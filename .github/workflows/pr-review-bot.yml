@@ -240,6 +240,18 @@ jobs:
           cat summary.json
           wc -c review.md
 
+      - name: Tick verified checklist items in the linked issue
+        # Only when the ticket-checker marked EVERY item DONE. A PARTIAL or
+        # NOT DONE item leaves all boxes unticked (the reviewer decides).
+        # The decision comes from the kept report file, never from a diff.
+        if: ${{ steps.issue.outputs.issue_ref != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_REF: ${{ steps.issue.outputs.issue_ref }}
+        run: |
+          python3 .pr-review-bot/.github/pr-review-bot/tick-checklist.py || echo "(tick step failed; issue unchanged)"
+
       - name: Upload review artifacts
         uses: actions/upload-artifact@v4
         with:
