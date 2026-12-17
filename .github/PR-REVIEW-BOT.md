@@ -45,6 +45,7 @@ it skips draft PRs.
   - a cloud Ollama endpoint if one is exposed securely.
 - The model you name must be pullable on that host, e.g. `ollama pull gemma4` or `ollama pull qwen4`.
 - If `auto_approve: "true"` is set, a run with **0 critical and 0 important** findings approves the PR (needs the job's `pull-requests: write`; the approve is done by the workflow from `summary.json`, never by the agents). Suggestions alone do not block approval.
+- A **finding** is a top-level bullet under a `Critical`, `Important` or `Suggestions` heading of an agent's report. A bullet that only says there is nothing (`- None.`, `- No findings`) is not one. Outside the ticket-checker, a finding must also cite a file the PR changes. A fence wrapping a whole report (```` ```markdown ````) is removed first.
 
 ## Opt a repository in
 
