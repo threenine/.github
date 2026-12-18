@@ -86,11 +86,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          ISSUE_REF=$(gh pr view "$PR_NUMBER" --json body --jq '.body' \
-            | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) *[a-z0-9-]+/[a-z0-9-]+ *#[0-9]+|(close[sd]?|fix(e[sd])?|resolve[sd]?) *#[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+          ISSUE_JSON=$(gh pr view "$PR_NUMBER" --json body 2>/dev/null) || ISSUE_JSON=""
+          BODY=$(echo "$ISSUE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("body",""))' 2>/dev/null || true)
+          ISSUE_REF=$(printf '%s' "$BODY" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) *[a-z0-9-]+/[a-z0-9-]+ *#[0-9]+|(close[sd]?|fix(e[sd])?|resolve[sd]?) *#[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
           if [ -z "$ISSUE_REF" ]; then
-            ISSUE_REF=$(gh pr view "$PR_NUMBER" --json body --jq '.body' \
-              | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
+            ISSUE_REF=$(printf '%s' "$BODY" | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
           fi
           if [ -z "$ISSUE_REF" ]; then
             ISSUE_REF=$(gh api "repos/$REPO/issues/$PR_NUMBER/timeline" --jq '[.[] | select(.event=="cross-referenced") | .source.issue.number] | first // empty' 2>/dev/null || true)
