@@ -180,8 +180,9 @@ jobs:
       - name: Run ${AGENT} over the PR diff
         env:
           MODEL: ${{ inputs.model }}
-        workdir: /tmp/prep
         run: |
+          cd /tmp/prep
+          
           cp /tmp/prep/.pr-review-bot/.github/pr-review-bot/agents/${AGENT}.md /tmp/agent-body.md
           {
             echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
