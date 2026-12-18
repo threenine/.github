@@ -202,9 +202,11 @@ jobs:
               echo "WARN: ollama run failed for ${agent} (exit $?); stderr:" >&2
               tail -5 "/tmp/ollama-${agent}.err" >&2 || true
             fi
-            # Guard against an empty report (e.g. model outage) — never fail the job on it.
+            # Guard against an empty report (e.g. model outage) — never fail the job on it,
+            # but RECORD the failure so auto-approve can reject the review.
             if [ ! -s "review-out/${agent}.md" ]; then
               echo "(no report produced for ${agent})" > "review-out/${agent}.md"
+              echo "$agent" >> /tmp/agent-failures.txt || true
             fi
           done
           ls -la review-out/
@@ -238,6 +240,8 @@ jobs:
             mv review.tmp review.md
           fi
           cp /tmp/summary-counts.json summary.json 2>/dev/null || echo '{"critical":0,"important":0,"suggestions":0}' > summary.json
+          AGENTS_FAILED=$(wc -l < /tmp/agent-failures.txt 2>/dev/null || echo 0)
+          jq --argjson f "${AGENTS_FAILED:-0}" '. + {agents_failed: $f}' summary.json > summary.tmp && mv summary.tmp summary.json
           cat summary.json
           wc -c review.md
 
@@ -286,8 +290,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          C=$(jq -r '.critical' summary.json); I=$(jq -r '.important' summary.json)
-          if [ "$C" = "0" ] && [ "$I" = "0" ]; then
+          C=$(jq -r '.critical' summary.json); I=$(jq -r '.important' summary.json); F=$(jq -r '.agents_failed // 0' summary.json)
+          if [ "$F" != "0" ]; then
+            echo "Not approving: $F agent(s) failed to produce a report — review infrastructure failed."
+          elif [ "$C" = "0" ] && [ "$I" = "0" ]; then
             gh pr review "$PR_NUMBER" --approve --body "🤖 Automated review found no critical or important issues."
           else
             echo "Not approving: $C critical, $I important."
@@ -301,11 +307,15 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           REPO: ${{ github.repository }}
         run: |
-          jq -n \
-            --slurpfile s summary.json \
-            --arg repo "$REPO" --arg title "$PR_TITLE" --arg url "$PR_URL" \
-            '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($s[0].critical)  :warning: Important: \($s[0].important)  :bulb: Suggestions: \($s[0].suggestions)\n\($url)")}' \
-            > /tmp/slack-payload.json
-          cat /tmp/slack-payload.json
-          curl -fsS -X POST -H 'Content-type: application/json' \
-            --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::warning::SLACK_WEBHOOK_URL is empty (fork PR or unset secret) — Slack summary skipped."
+          else
+            jq -n \
+              --slurpfile s summary.json \
+              --arg repo "$REPO" --arg title "$PR_TITLE" --arg url "$PR_URL" \
+              '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($s[0].critical)  :warning: Important: \($s[0].important)  :bulb: Suggestions: \($s[0].suggestions)\n\($url)")}' \
+              > /tmp/slack-payload.json
+            cat /tmp/slack-payload.json
+            curl -fsS -X POST -H 'Content-type: application/json' \
+              --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"
+          fi
