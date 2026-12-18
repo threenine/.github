@@ -45,7 +45,7 @@ jobs:
       head_sha: ${{ github.event.pull_request.head.sha }}
       issue_ref: ${{ steps.issue.outputs.issue_ref }}
       issue_title: ${{ steps.issue.outputs.issue_title }}
-      aspects: ${{ steps.aspects.outputs.aspects }}
+      aspects_matrix: ${{ steps.aspects.outputs.aspects_matrix }}
     steps:
       - name: Checkout PR head with full history
         uses: actions/checkout@v4
@@ -123,6 +123,8 @@ jobs:
           case " $ASPECTS " in *" ticket-checker "*) out="$out ticket-checker";; esac
           # keep the given order where the caller used full names
           echo "aspects=${out# }" >> "$GITHUB_OUTPUT"
+          arr="[$(printf '%s' "${out# }" | sed 's/ /","/g;s/^ /"/;s/$/"/')]"
+          echo "aspects_matrix=${arr}" >> "$GITHUB_OUTPUT"
 
       - name: Upload shared artifacts
         uses: actions/upload-artifact@v4
@@ -144,8 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # prepare computes the space-separated list; fromJSON needs a JSON array
-        agent: ${{ fromJSON(format('["{0}"]', join(split(needs.prepare.outputs.aspects, ' '), '","'))) }}
+        agent: ${{ fromJSON(needs.prepare.outputs.aspects_matrix) }}
     env:
       AGENT: ${{ matrix.agent }}
       BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
