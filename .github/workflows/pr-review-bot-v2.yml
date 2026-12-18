@@ -192,7 +192,7 @@ jobs:
         run: |
           cd /tmp/prep
           
-          cp /tmp/prep/.pr-review-bot/.github/pr-review-bot/agents/${AGENT}.md /tmp/agent-body.md
+          cp /tmp/prep/pr-review-bot/agents/${AGENT}.md /tmp/agent-body.md
           {
             echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
             echo "Changed files:"; cat /tmp/prep/changed-files.txt; echo
@@ -275,7 +275,7 @@ jobs:
               cp "$f" "/tmp/kept/${agent}.md"
             else
               DIFFS="$(cat /tmp/prep/changed-files.txt)" \
-                python3 /tmp/prep/.pr-review-bot/.github/pr-review-bot/filter-findings.py "$f" > "/tmp/kept/${agent}.md" || true
+                python3 /tmp/prep/pr-review-bot/filter-findings.py "$f" > "/tmp/kept/${agent}.md" || true
             fi
           done
 
@@ -286,7 +286,7 @@ jobs:
           DIFF_FILE: /tmp/prep/full.diff
         run: |
           DIFFS="$(cat /tmp/prep/changed-files.txt)" \
-            python3 /tmp/prep/.pr-review-bot/.github/pr-review-bot/render-comment.py /tmp/kept > review.md || echo "(render failed; check the agent jobs)" > review.md
+            python3 /tmp/prep/pr-review-bot/render-comment.py /tmp/kept > review.md || echo "(render failed; check the agent jobs)" > review.md
           cp /tmp/summary-counts.json summary.json 2>/dev/null || echo '{"critical":0,"important":0,"suggestions":0}' > summary.json
           if [ "$(wc -c < review.md)" -gt 50000 ]; then
             head -c 49500 review.md > review.tmp
@@ -324,5 +324,5 @@ jobs:
           ISSUE_REF: ${{ needs.prepare.outputs.issue_ref }}
         run: |
           cp review-out/ticket-checker.md /tmp/kept-ticket-checker.md 2>/dev/null || true
-          python3 /tmp/prep/.pr-review-bot/.github/pr-review-bot/tick-checklist.py \
+          python3 /tmp/prep/pr-review-bot/tick-checklist.py \
             || echo "(tick step failed; issue unchanged)"
