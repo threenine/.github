@@ -71,9 +71,13 @@ jobs:
           BASE_SHA=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
           echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
           echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
-          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee /tmp/changed-files.txt
+          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee /tmp/prep/changed-files.txt
+          mkdir -p /tmp/prep /tmp/prep/diff-chunks
+          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee /tmp/prep/changed-files.txt
           git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/full.diff || true
           python3 .pr-review-bot/.github/pr-review-bot/split-diff.py
+          cp -r /tmp/diff-chunks/* /tmp/prep/diff-chunks/ 2>/dev/null || true
+          cp -r .pr-review-bot/.github/pr-review-bot /tmp/prep/
 
       - name: Resolve linked issue (number + title + body, numbered checkboxes)
         id: issue
@@ -98,10 +102,10 @@ jobs:
           if [ -n "$ISSUE_REF" ]; then
             gh issue view "$ISSUE_REF" --repo "$REPO" --json title,body --jq '.title, .body' > /tmp/issue-raw.md || echo "(could not fetch issue #$ISSUE_REF)" > /tmp/issue-raw.md
             echo "issue_title=$(gh issue view "$ISSUE_REF" --repo "$REPO" --json title --jq '.title' 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
-            python3 .pr-review-bot/.github/pr-review-bot/number-checklist.py < /tmp/issue-raw.md > /tmp/issue.md
-            echo "--- linked issue #${ISSUE_REF} ---" >> /tmp/issue.md
+            python3 .pr-review-bot/.github/pr-review-bot/number-checklist.py < /tmp/issue-raw.md > /tmp/prep/issue.md
+            echo "--- linked issue #${ISSUE_REF} ---" >> /tmp/prep/issue.md
           else
-            echo "(no linked issue found for this PR)" > /tmp/issue.md
+            echo "(no linked issue found for this PR)" > /tmp/prep/issue.md
           fi
 
       - name: Decide which agents to run
@@ -137,11 +141,7 @@ jobs:
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: |
-            /tmp/changed-files.txt
-            /tmp/full.diff
-            /tmp/diff-chunks
-            /tmp/issue.md
-            .pr-review-bot/.github/pr-review-bot/**
+            /tmp/prep
           if-no-files-found: error
           include-hidden-files: true
 
