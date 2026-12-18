@@ -44,8 +44,7 @@ it skips draft PRs.
     (recommended — zero API cost), or
   - a cloud Ollama endpoint if one is exposed securely.
 - The model you name must be pullable on that host, e.g. `ollama pull gemma4` or `ollama pull qwen4`.
-- If `auto_approve: "true"` is set, a run with **0 critical and 0 important** findings approves the PR (needs the job's `pull-requests: write`; the approve is done by the workflow from `summary.json`, never by the agents). Suggestions alone do not block approval.
-- A **finding** is a top-level bullet under a `Critical`, `Important` or `Suggestions` heading of an agent's report. A bullet that only says there is nothing (`- None.`, `- No findings`) is not one. Outside the ticket-checker, a finding must also cite a file the PR changes. A fence wrapping a whole report (```` ```markdown ````) is removed first.
+- If `auto_approve: "true"` is set, a run with **0 critical, 0 important and 0 failed agents** approves the PR (needs the job's `pull-requests: write`; the approve is done by the workflow from `summary.json`, never by the agents). `summary.json` carries `agents_failed`: if Ollama / a model / the diff step errors, no approval is granted — infrastructure failure is treated as "not clean", not as "no findings".
 
 ## Opt a repository in
 
@@ -97,7 +96,7 @@ WebHooks*, then paste the URL as the secret value.
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
 | `model` | yes | — | Ollama model to run the agents with (e.g. `gemma4`, `qwen4`) |
 | `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer ticket-checker` | Space-separated agent files; `all` runs everything. `ticket-checker` verifies the linked issue's checklist items against the diff |
-| `auto_approve` | no | `false` | `true` = approve the PR when the review finds 0 critical and 0 important issues |
+| `auto_approve` | no | `false` | `true` = approve only when the review is clean AND every agent produced a report (`agents_failed: 0` blocks approval on infrastructure failure) |
 | `runner_labels` | no | `["ubuntu-latest"]` | JSON array of runner labels, e.g. `["self-hosted","linux","ollama"]` |
 
 ## Cost control
