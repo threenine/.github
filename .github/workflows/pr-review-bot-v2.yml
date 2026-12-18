@@ -219,7 +219,7 @@ jobs:
             cat /tmp/prompt-${AGENT}.md 2>/dev/null || cat /tmp/agent-body.md
           } > /tmp/prompt-${AGENT}.md
           mkdir -p /tmp/prep/review-out
-          if ollama run "$MODEL" --think false --hidethinking "$(cat /tmp/prompt-${AGENT}.md)" 2>/tmp/ollama-${AGENT}.err \
+          if ollama run "$MODEL" --think false --hidethinking < /tmp/prompt-${AGENT}.md 2>/tmp/ollama-${AGENT}.err \
             | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g' \
             > /tmp/prep/review-out/${AGENT}.md; then
             : # ok
