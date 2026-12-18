@@ -321,6 +321,7 @@ jobs:
         if: ${{ needs.prepare.outputs.issue_ref != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           ISSUE_REF: ${{ needs.prepare.outputs.issue_ref }}
         run: |
           cp review-out/ticket-checker.md /tmp/kept-ticket-checker.md 2>/dev/null || true
