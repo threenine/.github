@@ -155,11 +155,12 @@ jobs:
           # a huge PR cannot blow the context window; the changed-file list
           # is always included in full.
           git diff --name-only "${BASE_SHA}...${HEAD_SHA}" > /tmp/changed-files.txt
-          if [ "$(wc -c < /tmp/changed-files.txt)" -gt 0 ] && [ "$(wc -l < /tmp/changed-files.txt)" -gt 0 ]; then
-            DIFF_SNIPPET="$(git diff "${BASE_SHA}...${HEAD_SHA}" | head -c 120000)"
-          else
-            DIFF_SNIPPET="(empty diff)"
-          fi
+          # Split the diff per changed file, into per-file chunks, so each agent
+          # sees the COMPLETE hunk of every file being reviewed (never a
+          # mid-hunk truncation, which caused "PARTIAL (hunk truncated)" noise).
+          mkdir -p /tmp/diff-chunks
+          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/full.diff || true
+          python3 .pr-review-bot/.github/pr-review-bot/split-diff.py
           for agent in comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier ticket-checker; do
             case " ${ASPECTS} " in
               *" all "*|*" ${agent} "*) ;;
@@ -168,15 +169,10 @@ jobs:
             {
               echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in this CI checkout; ignore it."
               echo "Changed files:"; cat /tmp/changed-files.txt; echo
-              echo "Diff (possibly truncated to 120k chars):"
+              echo "Diff (complete per-file hunks; no mid-hunk truncation):"
               echo '```diff'
-              if [ "$agent" = "ticket-checker" ]; then
-                # ticket-checker needs file lists + signatures, not full hunks: 24k is plenty
-                printf '%s\n' "$DIFF_SNIPPET" > /tmp/diffpart.txt
-                head -c 24000 /tmp/diffpart.txt
-              else
-                printf '%s\n' "$DIFF_SNIPPET"
-              fi
+              # Agent sees every changed file fully; budget per agent via a stable order.
+              cat /tmp/diff-chunks/*.diff
               echo '```'
               echo
               echo "Write your report to review-out/${agent}.md"
