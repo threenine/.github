@@ -123,7 +123,13 @@ jobs:
           case " $ASPECTS " in *" ticket-checker "*) out="$out ticket-checker";; esac
           # keep the given order where the caller used full names
           echo "aspects=${out# }" >> "$GITHUB_OUTPUT"
-          arr="[$(printf '%s' "${out# }" | sed 's/ /","/g;s/^ /"/;s/$/"/')]"
+          arr="["
+          first=1
+          for a in ${out# }; do
+            if [ $first -eq 1 ]; then first=0; else arr="${arr},"; fi
+            arr="${arr}\"${a}\""
+          done
+          arr="${arr}]"
           echo "aspects_matrix=${arr}" >> "$GITHUB_OUTPUT"
 
       - name: Upload shared artifacts
