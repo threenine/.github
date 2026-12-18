@@ -171,6 +171,9 @@ jobs:
           fi
           ollama --version
 
+      - name: Check the prep artifact layout
+        run: find /tmp/prep -maxdepth 5 -type d | head -20; find /tmp/prep -name "*.md" | head -5
+
       - name: Pull model (create num_ctx variant from base if missing)
         env:
           OLLAMA_HOST: ${{ inputs.ollama_host }}
