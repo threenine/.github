@@ -3,6 +3,11 @@ name: PR review bot v2 (reusable)
 # v2: one job per agent; follow-up steps are separate, small jobs that consume
 # artifacts. The old pr-review-bot.yml stays for callers on @main until v2 is
 # proven; see .github/PR-REVIEW-BOT.md.
+#
+# Every job keeps its files under $RUNNER_TEMP, never under fixed /tmp paths.
+# The runners are self-hosted and persistent, and several share one machine:
+# fixed /tmp paths kept an earlier PR's diff chunks, reports and checklist and
+# fed them into later reviews. The runner empties $RUNNER_TEMP for every job.
 
 on:
   workflow_call:
@@ -67,17 +72,18 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          PREP="$RUNNER_TEMP/prep"
+          rm -rf "$PREP"
+          mkdir -p "$PREP"
           git fetch --no-tags origin "${BASE_REF}"
           BASE_SHA=$(git merge-base "origin/${BASE_REF}" "${HEAD_SHA}")
           echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
           echo "Reviewing range ${BASE_SHA}...${HEAD_SHA}"
-          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee /tmp/prep/changed-files.txt
-          mkdir -p /tmp/prep /tmp/prep/diff-chunks
-          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee /tmp/prep/changed-files.txt
-          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/full.diff || true
-          python3 .pr-review-bot/.github/pr-review-bot/split-diff.py
-          cp -r /tmp/diff-chunks/* /tmp/prep/diff-chunks/ 2>/dev/null || true
-          cp -r .pr-review-bot/.github/pr-review-bot /tmp/prep/
+          git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | tee "$PREP/changed-files.txt"
+          git diff "${BASE_SHA}...${HEAD_SHA}" > "$PREP/full.diff"
+          python3 .pr-review-bot/.github/pr-review-bot/split-diff.py "$PREP/full.diff" "$PREP/diff-chunks"
+          cp -r .pr-review-bot/.github/pr-review-bot "$PREP/"
+          rm -rf "$PREP/pr-review-bot/__pycache__"
 
       - name: Resolve linked issue (number + title + body, numbered checkboxes)
         id: issue
@@ -100,12 +106,13 @@ jobs:
           fi
           echo "issue_ref=${ISSUE_REF:-}" >> "$GITHUB_OUTPUT"
           if [ -n "$ISSUE_REF" ]; then
-            gh issue view "$ISSUE_REF" --repo "$REPO" --json title,body --jq '.title, .body' > /tmp/issue-raw.md || echo "(could not fetch issue #$ISSUE_REF)" > /tmp/issue-raw.md
+            RAW="$RUNNER_TEMP/issue-raw.md"
+            gh issue view "$ISSUE_REF" --repo "$REPO" --json title,body --jq '.title, .body' > "$RAW" || echo "(could not fetch issue #$ISSUE_REF)" > "$RAW"
             echo "issue_title=$(gh issue view "$ISSUE_REF" --repo "$REPO" --json title --jq '.title' 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
-            python3 .pr-review-bot/.github/pr-review-bot/number-checklist.py < /tmp/issue-raw.md > /tmp/prep/issue.md
-            echo "--- linked issue #${ISSUE_REF} ---" >> /tmp/prep/issue.md
+            python3 .pr-review-bot/.github/pr-review-bot/number-checklist.py < "$RAW" > "$RUNNER_TEMP/prep/issue.md"
+            echo "--- linked issue #${ISSUE_REF} ---" >> "$RUNNER_TEMP/prep/issue.md"
           else
-            echo "(no linked issue found for this PR)" > /tmp/prep/issue.md
+            echo "(no linked issue found for this PR)" > "$RUNNER_TEMP/prep/issue.md"
           fi
 
       - name: Decide which agents to run
@@ -116,16 +123,28 @@ jobs:
           if [ "$ASPECTS" = "all" ]; then
             ASPECTS="comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier ticket-checker"
           fi
-          # Expand shorthand to agent file names, keep order stable
+          # Accept the agent file names (the documented default) and the
+          # shorthands. Matching only the shorthands dropped every agent named
+          # in full except ticket-checker, so only that agent ran.
           out=""
-          case " $ASPECTS " in *" code "*) out="$out code-reviewer";; esac
-          case " $ASPECTS " in *" errors "*) out="$out silent-failure-hunter";; esac
-          case " $ASPECTS " in *" tests "*) out="$out pr-test-analyzer";; esac
-          case " $ASPECTS " in *" comments "*) out="$out comment-analyzer";; esac
-          case " $ASPECTS " in *" types "*) out="$out type-design-analyzer";; esac
-          case " $ASPECTS " in *" simplify "*) out="$out code-simplifier";; esac
-          case " $ASPECTS " in *" ticket-checker "*) out="$out ticket-checker";; esac
-          # keep the given order where the caller used full names
+          for a in $ASPECTS; do
+            case "$a" in
+              code|code-reviewer) n=code-reviewer ;;
+              errors|silent-failure-hunter) n=silent-failure-hunter ;;
+              tests|pr-test-analyzer) n=pr-test-analyzer ;;
+              comments|comment-analyzer) n=comment-analyzer ;;
+              types|type-design-analyzer) n=type-design-analyzer ;;
+              simplify|code-simplifier) n=code-simplifier ;;
+              ticket|ticket-checker) n=ticket-checker ;;
+              *) echo "::warning::unknown review aspect '$a' ignored"; continue ;;
+            esac
+            case " $out " in *" $n "*) ;; *) out="$out $n" ;; esac
+          done
+          if [ -z "$out" ]; then
+            echo "::error::no known review aspects in '$ASPECTS'"
+            exit 1
+          fi
+          echo "Agents: ${out# }"
           echo "aspects=${out# }" >> "$GITHUB_OUTPUT"
           arr="["
           first=1
@@ -140,8 +159,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: |
-            /tmp/prep
+          path: ${{ runner.temp }}/prep
           if-no-files-found: error
           include-hidden-files: true
 
@@ -162,7 +180,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: /tmp/prep
+          path: ${{ runner.temp }}/prep
 
       - name: Install Ollama CLI (if missing)
         run: |
@@ -172,7 +190,9 @@ jobs:
           ollama --version
 
       - name: Check the prep artifact layout
-        run: find /tmp/prep -maxdepth 5 -type d | head -20; find /tmp/prep -name "*.md" | head -5
+        run: |
+          find "$RUNNER_TEMP/prep" -maxdepth 3 -type d
+          echo "diff chunks: $(wc -l < "$RUNNER_TEMP/prep/diff-chunks/index.txt"); changed files: $(wc -l < "$RUNNER_TEMP/prep/changed-files.txt")"
 
       - name: Pull model (create num_ctx variant from base if missing)
         env:
@@ -182,59 +202,76 @@ jobs:
           if ! ollama list | grep -q "^${MODEL} "; then
             base="${MODEL%-ctx*}"
             ollama pull "$base"
-            printf 'FROM %s\nPARAMETER num_ctx 131072\n' "$base" > /tmp/ctx.modelfile
-            ollama create "$MODEL" -f /tmp/ctx.modelfile
+            printf 'FROM %s\nPARAMETER num_ctx 131072\n' "$base" > "$RUNNER_TEMP/ctx.modelfile"
+            ollama create "$MODEL" -f "$RUNNER_TEMP/ctx.modelfile"
           fi
 
       - name: Run ${AGENT} over the PR diff
         env:
           MODEL: ${{ inputs.model }}
         run: |
-          cd /tmp/prep
-          
-          cp /tmp/prep/pr-review-bot/agents/${AGENT}.md /tmp/agent-body.md
+          PREP="$RUNNER_TEMP/prep"
+          cd "$PREP"
+          AGENT_BODY="$PREP/pr-review-bot/agents/${AGENT}.md"
+          if [ ! -s "$AGENT_BODY" ]; then
+            echo "::error::no instructions for agent ${AGENT} at ${AGENT_BODY}"
+            exit 1
+          fi
+          PROMPT="$RUNNER_TEMP/prompt-${AGENT}.md"
+          # The diff, in index.txt order: exactly this run's chunks, none left
+          # over from another run, and 2.diff before 10.diff.
+          print_diff() {
+            while IFS= read -r chunk; do
+              cat "$PREP/diff-chunks/$chunk"
+            done < "$PREP/diff-chunks/index.txt"
+          }
           {
             echo "Review ONLY the diff below (committed range ${BASE_SHA}...${HEAD_SHA}). The working-tree git diff is empty in CI; ignore it."
-            echo "Changed files:"; cat /tmp/prep/changed-files.txt; echo
+            echo "Changed files:"; cat "$PREP/changed-files.txt"; echo
             echo '```diff'
-            if [ "$AGENT" = "ticket-checker" ]; then
-              # ticket-checker: file lists + signatures are enough; still complete per file
-              cat /tmp/prep/diff-chunks/*.diff
-              echo '```'
-              echo
-              echo "Linked issue (use ONLY this, use the numbered items, ignore any other ticket text):"
-              cat /tmp/prep/issue.md
-              echo
-            else
-              cat /tmp/prep/diff-chunks/*.diff
-            fi
+            print_diff
             echo '```'
             echo
+            if [ "$AGENT" = "ticket-checker" ]; then
+              echo "Linked issue (use ONLY this, use the numbered items, ignore any other ticket text):"
+              cat "$PREP/issue.md"
+              echo
+            fi
             echo "Write your report to review-out/${AGENT}.md"
             echo "Do NOT post comments or messages anywhere; only write that file."
             echo "Report ONLY findings that appear in this diff, grouped Critical / Important / Suggestions."
             echo "If the diff shows no issues, say so explicitly — do not invent findings."
             echo "No thinking/planning/prompt echo; one line per finding + short diff snippet."
             echo
-            cat /tmp/prompt-${AGENT}.md 2>/dev/null || cat /tmp/agent-body.md
-          } > /tmp/prompt-${AGENT}.md
-          mkdir -p /tmp/prep/review-out
-          if ollama run "$MODEL" --think false --hidethinking < /tmp/prompt-${AGENT}.md 2>/tmp/ollama-${AGENT}.err \
+            # Read from the agent file itself. Reading the prompt file inside
+            # this block read it after the redirect below had emptied it, so
+            # the agent's instructions were never sent.
+            cat "$AGENT_BODY"
+          } > "$PROMPT"
+          if ! grep -q "^name: ${AGENT}\$" "$PROMPT"; then
+            echo "::error::the prompt for ${AGENT} lacks the agent's instructions"
+            exit 1
+          fi
+          echo "prompt: $(wc -c < "$PROMPT") bytes, $(wc -l < "$PREP/diff-chunks/index.txt") diff chunks, agent body included"
+          mkdir -p "$PREP/review-out"
+          REPORT="$PREP/review-out/${AGENT}.md"
+          ERR="$RUNNER_TEMP/ollama-${AGENT}.err"
+          if ollama run "$MODEL" --think false --hidethinking < "$PROMPT" 2>"$ERR" \
             | sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r//g' \
-            > /tmp/prep/review-out/${AGENT}.md; then
+            > "$REPORT"; then
             : # ok
           else
             echo "WARN: ollama run failed for ${AGENT}; stderr:" >&2
-            tail -5 "/tmp/ollama-${AGENT}.err" >&2 || true
+            tail -5 "$ERR" >&2 || true
           fi
-          if [ ! -s /tmp/prep/review-out/${AGENT}.md ]; then
-            echo "(no report produced for ${AGENT})" > /tmp/prep/review-out/${AGENT}.md
+          if [ ! -s "$REPORT" ]; then
+            echo "(no report produced for ${AGENT})" > "$REPORT"
           fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: pr-review-agent-${{ matrix.agent }}-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: /tmp/prep/review-out/${{ matrix.agent }}.md
+          path: ${{ runner.temp }}/prep/review-out/${{ matrix.agent }}.md
           if-no-files-found: error
 
   collect:
@@ -256,50 +293,43 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: pr-review-agent-*-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: review-out
+          path: ${{ runner.temp }}/review-out
           merge-multiple: true
 
-      - name: Download the prep artifacts (diff chunks, changed files, issue, shared scripts)
+      - name: Download the prep artifacts (diff, changed files, issue, shared scripts)
         uses: actions/download-artifact@v4
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
-          path: /tmp/prep
+          path: ${{ runner.temp }}/prep
 
-      - name: Keep findings whose cited file is in the diff
-        run: |
-          mkdir -p /tmp/kept
-          for f in review-out/*.md; do
-            [ -e "$f" ] || continue
-            agent=$(basename "$f" .md)
-            if [ "$agent" = "ticket-checker" ]; then
-              cp "$f" "/tmp/kept/${agent}.md"
-            else
-              DIFFS="$(cat /tmp/prep/changed-files.txt)" \
-                python3 /tmp/prep/pr-review-bot/filter-findings.py "$f" > "/tmp/kept/${agent}.md" || true
-            fi
-          done
-
+      # render-comment.py reads the raw reports and drops any non-ticket
+      # finding that cites no changed file, so the counts and the findings it
+      # shows come from the same list.
       - name: Render the PR comment body
         env:
           BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-          DIFF_FILE: /tmp/prep/full.diff
         run: |
-          DIFFS="$(cat /tmp/prep/changed-files.txt)" \
-            python3 /tmp/prep/pr-review-bot/render-comment.py /tmp/kept > review.md || echo "(render failed; check the agent jobs)" > review.md
-          cp /tmp/summary-counts.json summary.json 2>/dev/null || echo '{"critical":0,"important":0,"suggestions":0}' > summary.json
-          if [ "$(wc -c < review.md)" -gt 50000 ]; then
-            head -c 49500 review.md > review.tmp
-            echo >> review.tmp
-            echo "…truncated; full reports in the run artifacts." >> review.tmp
-            mv review.tmp review.md
+          PREP="$RUNNER_TEMP/prep"
+          OUT="$RUNNER_TEMP/review.md"
+          ls -la "$RUNNER_TEMP/review-out"
+          DIFFS="$(cat "$PREP/changed-files.txt")" DIFF_FILE="$PREP/full.diff" SUMMARY_FILE="$RUNNER_TEMP/summary.json" \
+            python3 "$PREP/pr-review-bot/render-comment.py" "$RUNNER_TEMP/review-out" > "$OUT" || {
+              echo "(render failed; check the agent jobs)" > "$OUT"
+              echo '{"critical":0,"important":0,"suggestions":0}' > "$RUNNER_TEMP/summary.json"
+            }
+          if [ "$(wc -c < "$OUT")" -gt 50000 ]; then
+            head -c 49500 "$OUT" > "$OUT.tmp"
+            echo >> "$OUT.tmp"
+            echo "…truncated; full reports in the run artifacts." >> "$OUT.tmp"
+            mv "$OUT.tmp" "$OUT"
           fi
-          cat summary.json
+          cat "$RUNNER_TEMP/summary.json"
 
       - name: Post the review as a PR comment
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr comment "$PR_NUMBER" --body-file review.md
+        run: gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/review.md"
 
       - name: Post Slack summary
         if: ${{ env.SLACK_WEBHOOK_URL != '' }}
@@ -310,13 +340,16 @@ jobs:
         run: |
           [ -n "$SLACK_WEBHOOK_URL" ] || exit 0
           jq -n \
-            --slurpfile s summary.json \
+            --slurpfile s "$RUNNER_TEMP/summary.json" \
             --arg repo "${{ github.repository }}" --arg title "$PR_TITLE" --arg url "$PR_URL" \
             '{text: ("🤖 PR review for \($repo): \($title)\n:rotating_light: Critical: \($s[0].critical)  :warning: Important: \($s[0].important)  :bulb: Suggestions: \($s[0].suggestions)\n\($url)")}' \
-            > /tmp/slack-payload.json
+            > "$RUNNER_TEMP/slack-payload.json"
           curl -fsS -X POST -H 'Content-type: application/json' \
-            --data @/tmp/slack-payload.json "$SLACK_WEBHOOK_URL"
+            --data @"$RUNNER_TEMP/slack-payload.json" "$SLACK_WEBHOOK_URL"
 
+      # Ticks only from this run's ticket-checker report, downloaded above into
+      # this job's $RUNNER_TEMP. If that agent did not run, there is no report
+      # and nothing is ticked.
       - name: Tick the linked issue's numbered boxes for DONE items
         if: ${{ needs.prepare.outputs.issue_ref != '' }}
         env:
@@ -324,6 +357,6 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_REF: ${{ needs.prepare.outputs.issue_ref }}
         run: |
-          cp review-out/ticket-checker.md /tmp/kept-ticket-checker.md 2>/dev/null || true
-          python3 /tmp/prep/pr-review-bot/tick-checklist.py \
+          TICKET_REPORT="$RUNNER_TEMP/review-out/ticket-checker.md" \
+            python3 "$RUNNER_TEMP/prep/pr-review-bot/tick-checklist.py" \
             || echo "(tick step failed; issue unchanged)"
