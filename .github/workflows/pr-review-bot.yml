@@ -9,6 +9,19 @@ name: PR review bot (reusable)
 #
 # Triggers are decided by the CALLER (opened / reopened / ready_for_review),
 # never on synchronize, to keep model cost down.
+#
+# Pinning. A caller that pins this workflow at a commit runs only what that
+# commit fixes:
+#   - Every action is referenced by full commit SHA, with its version in a
+#     trailing comment.
+#   - The reviewer agents and scripts (.github/pr-review-bot) are checked out
+#     at the commit named by the required `scripts_ref` input. A reusable
+#     workflow cannot read its own ref from the `github` context, so the caller
+#     passes it: set `scripts_ref` to the same 40-character commit SHA used
+#     after the `@` in `uses:`. Branch and tag names are rejected, and the job
+#     fails unless the checkout lands on exactly that commit.
+#   - Nothing is installed at run time. The runner must already provide
+#     `ollama`, `python3`, `gh`, `jq`, `git` and `curl`.
 
 on:
   workflow_call:
@@ -16,6 +29,10 @@ on:
       SLACK_WEBHOOK_URL:
         required: true
     inputs:
+      scripts_ref:
+        description: "Full 40-character commit SHA of threenine/.github to take the reviewer agents and scripts from; set it to the same commit this workflow is pinned at"
+        type: string
+        required: true
       ollama_host:
         description: "Ollama base URL reachable from the runner (e.g. http://self-hosted-runner:11434)"
         type: string
@@ -52,8 +69,17 @@ jobs:
       pull-requests: write
       issues: write
     steps:
+      - name: Check scripts_ref is a full commit SHA
+        env:
+          SCRIPTS_REF: ${{ inputs.scripts_ref }}
+        run: |
+          if ! printf '%s' "$SCRIPTS_REF" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::scripts_ref must be a full 40-character lowercase commit SHA of threenine/.github (the commit this workflow is pinned at), not a branch or tag name"
+            exit 1
+          fi
+
       - name: Checkout PR head with full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -61,13 +87,24 @@ jobs:
         run: git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
 
       - name: Checkout vendored reviewer agents from threenine/.github
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: threenine/.github
-          ref: main
+          ref: ${{ inputs.scripts_ref }}
           path: .pr-review-bot
           sparse-checkout: |
             .github/pr-review-bot
+
+      - name: Check the scripts checkout is at scripts_ref
+        env:
+          SCRIPTS_REF: ${{ inputs.scripts_ref }}
+        run: |
+          actual=$(git -C .pr-review-bot rev-parse HEAD)
+          if [ "$actual" != "$SCRIPTS_REF" ]; then
+            echo "::error::scripts checkout is at ${actual}, expected ${SCRIPTS_REF}"
+            exit 1
+          fi
+          echo "Agents and scripts from threenine/.github@${actual}"
 
       - name: Compute review range (base...head)
         id: range
@@ -113,12 +150,11 @@ jobs:
           fi
           head -5 /tmp/issue.md
 
-      - name: Install Ollama CLI (if missing)
-        # The self-hosted runner already runs Ollama; only install the CLI
-        # binary when it is absent (GitHub-hosted runners).
+      - name: Check the runner provides the Ollama CLI
         run: |
           if ! command -v ollama >/dev/null 2>&1; then
-            curl -fsSL https://ollama.com/install.sh | sh
+            echo "::error::the ollama CLI is not on this runner's PATH. This workflow installs nothing at run time: install Ollama on the runner, or point runner_labels at a runner that has it."
+            exit 1
           fi
           ollama --version
 
@@ -257,7 +293,7 @@ jobs:
           python3 .pr-review-bot/.github/pr-review-bot/tick-checklist.py || echo "(tick step failed; issue unchanged)"
 
       - name: Upload review artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pr-review-${{ github.event.pull_request.number }}
           path: |

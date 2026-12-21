@@ -38,7 +38,10 @@ it skips draft PRs.
 
 ## Infrastructure requirements
 
-- A GitHub-hosted runner must be able to reach an **Ollama host**
+- The runner must have the **Ollama CLI** installed, along with `python3`,
+  `gh`, `jq`, `git` and `curl`. The workflow installs nothing at run time and
+  fails with a clear message when `ollama` is not on the PATH.
+- The runner must be able to reach an **Ollama host**
   (`http://<host>:11434`) that can serve the review model. Options:
   - a **self-hosted runner** on the same machine/network as Ollama
     (recommended — zero API cost), or
@@ -63,17 +66,24 @@ permissions:
 
 jobs:
   review:
-    uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
+    uses: threenine/.github/.github/workflows/pr-review-bot.yml@<commit-sha>
     secrets: inherit
     with:
+      scripts_ref: "<commit-sha>"   # the same commit as after the @ above
       ollama_host: "http://localhost:11434"
       model: "gemma4"
       runner_labels: '["self-hosted","linux","ollama"]'   # runner that can reach the Ollama host
 ```
 
-(`runner_labels` is a JSON array of runner labels; default
-`["ubuntu-latest"]` — without a self-hosted runner, leave it default and
-point `ollama_host` at a securely exposed Ollama endpoint.)
+Replace both `<commit-sha>` placeholders with one full 40-character commit
+SHA of `threenine/.github`. The workflow, the actions it uses and the reviewer
+agents and scripts then all come from that commit; to update, change both
+values together. `scripts_ref` accepts only a full commit SHA, not a branch
+or tag name.
+
+(`runner_labels` is a JSON array of runner labels. The default is
+`["ubuntu-latest"]`; whichever runner you name must have the Ollama CLI
+installed and be able to reach `ollama_host`.)
 
 ## Secrets (required, per repository)
 
@@ -93,6 +103,7 @@ WebHooks*, then paste the URL as the secret value.
 
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
+| `scripts_ref` | yes | — | Full 40-character commit SHA of `threenine/.github` for the reviewer agents and scripts; the same commit the workflow is pinned at |
 | `ollama_host` | yes | — | Ollama base URL reachable from the runner |
 | `model` | yes | — | Ollama model to run the agents with (e.g. `gemma4`, `qwen4`) |
 | `review_aspects` | no | `code-reviewer silent-failure-hunter pr-test-analyzer ticket-checker` | Space-separated agent files; `all` runs everything. `ticket-checker` verifies the linked issue's checklist items against the diff |
@@ -107,6 +118,7 @@ WebHooks*, then paste the URL as the secret value.
 
 ## First-run checklist
 
+- [ ] Confirm the runner has the Ollama CLI on its PATH (`ollama --version`).
 - [ ] Confirm the Ollama host is reachable from the caller's runner and the
       model pulls (`ollama pull <model>`).
 - [ ] Test on one low-risk repo (`threenine/blog`) with a test PR; check the
