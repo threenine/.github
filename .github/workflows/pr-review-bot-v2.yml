@@ -8,6 +8,30 @@ name: PR review bot v2 (reusable)
 # The runners are self-hosted and persistent, and several share one machine:
 # fixed /tmp paths kept an earlier PR's diff chunks, reports and checklist and
 # fed them into later reviews. The runner empties $RUNNER_TEMP for every job.
+#
+# Pinning. A caller that pins this workflow at a commit runs only what that
+# commit fixes:
+#   - Every action is referenced by full commit SHA, with its version in a
+#     trailing comment.
+#   - The bot's scripts and agent prompts (.github/pr-review-bot) are checked
+#     out at the commit named by the required `scripts_ref` input. A reusable
+#     workflow cannot read its own ref from the `github` context, so the caller
+#     passes it: set `scripts_ref` to the same 40-character commit SHA used
+#     after the `@` in `uses:`. Branch and tag names are rejected, and the job
+#     fails unless the checkout lands on exactly that commit.
+#   - Nothing is installed at run time. The runner must already provide
+#     `ollama`, `python3`, `gh`, `jq`, `git` and `curl`.
+#
+# Caller example:
+#   jobs:
+#     review:
+#       uses: threenine/.github/.github/workflows/pr-review-bot-v2.yml@<sha>
+#       secrets: inherit
+#       with:
+#         scripts_ref: <sha>   # the same commit as above
+#         ollama_host: "http://localhost:11434"
+#         model: "qwen4-ctx3"
+#         runner_labels: '["self-hosted","linux","ollama","org"]'
 
 on:
   workflow_call:
@@ -15,6 +39,10 @@ on:
       SLACK_WEBHOOK_URL:
         required: true
     inputs:
+      scripts_ref:
+        description: "Full 40-character commit SHA of threenine/.github to take the bot's scripts and agent prompts from; set it to the same commit this workflow is pinned at"
+        type: string
+        required: true
       ollama_host:
         description: "Ollama base URL reachable from the self-hosted runner (e.g. http://localhost:11434)"
         type: string
@@ -52,19 +80,39 @@ jobs:
       issue_title: ${{ steps.issue.outputs.issue_title }}
       aspects_matrix: ${{ steps.aspects.outputs.aspects_matrix }}
     steps:
+      - name: Check scripts_ref is a full commit SHA
+        env:
+          SCRIPTS_REF: ${{ inputs.scripts_ref }}
+        run: |
+          if ! printf '%s' "$SCRIPTS_REF" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::scripts_ref must be a full 40-character lowercase commit SHA of threenine/.github (the commit this workflow is pinned at), not a branch or tag name"
+            exit 1
+          fi
+
       - name: Checkout PR head with full history
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Checkout vendored agents + scripts from threenine/.github
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: threenine/.github
-          ref: main
+          ref: ${{ inputs.scripts_ref }}
           path: .pr-review-bot
           sparse-checkout: |
             .github/pr-review-bot
+
+      - name: Check the scripts checkout is at scripts_ref
+        env:
+          SCRIPTS_REF: ${{ inputs.scripts_ref }}
+        run: |
+          actual=$(git -C .pr-review-bot rev-parse HEAD)
+          if [ "$actual" != "$SCRIPTS_REF" ]; then
+            echo "::error::scripts checkout is at ${actual}, expected ${SCRIPTS_REF}"
+            exit 1
+          fi
+          echo "Scripts and agents from threenine/.github@${actual}"
 
       - name: Review range (base...head) and split diff per file
         id: range
@@ -156,7 +204,7 @@ jobs:
           echo "aspects_matrix=${arr}" >> "$GITHUB_OUTPUT"
 
       - name: Upload shared artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/prep
@@ -177,15 +225,16 @@ jobs:
       HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
       ISSUE_REF: ${{ needs.prepare.outputs.issue_ref }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/prep
 
-      - name: Install Ollama CLI (if missing)
+      - name: Check the runner provides the Ollama CLI
         run: |
           if ! command -v ollama >/dev/null 2>&1; then
-            curl -fsSL https://ollama.com/install.sh | sh
+            echo "::error::the ollama CLI is not on this runner's PATH. This workflow installs nothing at run time: install Ollama on the runner, or point runner_labels at a runner that has it."
+            exit 1
           fi
           ollama --version
 
@@ -268,7 +317,7 @@ jobs:
             echo "(no report produced for ${AGENT})" > "$REPORT"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pr-review-agent-${{ matrix.agent }}-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/prep/review-out/${{ matrix.agent }}.md
@@ -290,14 +339,14 @@ jobs:
       PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       - name: Fetch all agent artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pr-review-agent-*-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/review-out
           merge-multiple: true
 
       - name: Download the prep artifacts (diff, changed files, issue, shared scripts)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pr-review-prep-${{ github.event.pull_request.number }}-${{ github.run_id }}
           path: ${{ runner.temp }}/prep
