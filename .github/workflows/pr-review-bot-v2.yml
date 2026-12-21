@@ -1,8 +1,8 @@
 name: PR review bot v2 (reusable)
 
 # v2: one job per agent; follow-up steps are separate, small jobs that consume
-# artifacts. The old pr-review-bot.yml stays for callers on @main until v2 is
-# proven; see .github/PR-REVIEW-BOT.md.
+# artifacts. The old pr-review-bot.yml stays until v2 is proven; see
+# .github/PR-REVIEW-BOT.md.
 #
 # Every job keeps its files under $RUNNER_TEMP, never under fixed /tmp paths.
 # The runners are self-hosted and persistent, and several share one machine:

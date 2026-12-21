@@ -13,9 +13,14 @@ permissions:
 
 jobs:
   review:
-    uses: threenine/.github/.github/workflows/pr-review-bot.yml@main
+    # Pin the workflow at a full commit SHA of threenine/.github and pass the
+    # same SHA as scripts_ref, so the workflow, its actions and the reviewer
+    # agents and scripts all come from that one commit. Replace both
+    # placeholders; to update, change both to the new commit.
+    uses: threenine/.github/.github/workflows/pr-review-bot.yml@<commit-sha>
     secrets: inherit
     with:
+      scripts_ref: "<commit-sha>"              # the same commit as after the @ above
       ollama_host: "http://localhost:11434"  # Ollama reachable from this runner
       model: "gemma4"                          # local model for the six agents
       runner_labels: '["self-hosted","linux","ollama","org"]'
