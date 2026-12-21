@@ -4,9 +4,10 @@
 For each agent report (kept after the hallucination filter), emit a section.
 For every finding bullet that cites `file:line`, append the ACTUAL changed
 hunk from the PR diff (the real implementation code) in a fenced block —
-not the model's paraphrase. Ticket-checker output is shown as a checklist.
+not the model's paraphrase. Ticket-checker output is shown as its findings
+followed by its checklist.
 """
-import re, sys, os
+import json, os, re, sys
 
 diffs_env = os.environ.get("DIFFS", "")
 changed = set(diffs_env.split("\n"))
@@ -141,6 +142,57 @@ def cites_changed_file(body: str) -> bool:
     return any(f == c or f in c or c in f for c in changed if c)
 
 
+def extract_findings(text: str, require_citation: bool) -> list[dict]:
+    """The findings in a raw agent report, by the section they sit in.
+
+    Each finding is a top-level bullet under a severity heading, with any
+    indented lines that follow it. The comment's counts and the findings it
+    shows both come from this one list, so a count never names findings the
+    comment leaves out.
+    """
+    findings: list[dict] = []
+    severity = None
+    inblock = False
+    current = None
+    for ln in text.split("\n"):
+        if ln.startswith("```"):
+            inblock = not inblock
+            current = None
+            continue
+        if inblock:
+            continue
+        m = SEVERITY_LINE.match(ln)
+        if m:
+            word = (m.group(1) or m.group(2)).lower()
+            severity = SEVERITY_KEY.get(word, "suggestions")
+            current = None
+            continue
+        if HEADING.match(ln):
+            severity = None
+            current = None
+            continue
+        if severity is None:
+            continue
+        fm = FINDING.match(ln)
+        if not fm:
+            if current is not None and ln.strip() and ln[:1] in (" ", "\t"):
+                current["more"].append(ln)
+            elif not ln.strip():
+                pass
+            else:
+                current = None
+            continue
+        current = None
+        body = fm.group(1)
+        if NOTHING.match(body):
+            continue
+        if require_citation and not cites_changed_file(body):
+            continue  # the hallucination filter: a finding must cite a changed file
+        current = {"severity": severity, "body": body, "more": []}
+        findings.append(current)
+    return findings
+
+
 def count_findings(text: str, require_citation: bool) -> dict[str, int]:
     """Count the findings in a raw agent report by the section they sit in.
 
@@ -150,34 +202,43 @@ def count_findings(text: str, require_citation: bool) -> dict[str, int]:
     these numbers.
     """
     counts = {"critical": 0, "important": 0, "suggestions": 0}
-    severity = None
-    inblock = False
-    for ln in text.split("\n"):
-        if ln.startswith("```"):
-            inblock = not inblock
-            continue
-        if inblock:
-            continue
-        m = SEVERITY_LINE.match(ln)
-        if m:
-            word = (m.group(1) or m.group(2)).lower()
-            severity = SEVERITY_KEY.get(word, "suggestions")
-            continue
-        if HEADING.match(ln):
-            severity = None
-            continue
-        if severity is None:
-            continue
-        fm = FINDING.match(ln)
-        if not fm:
-            continue
-        body = fm.group(1)
-        if NOTHING.match(body):
-            continue
-        if require_citation and not cites_changed_file(body):
-            continue  # the hallucination filter drops it from the comment too
-        counts[severity] += 1
+    for f in extract_findings(text, require_citation):
+        counts[f["severity"]] += 1
     return counts
+
+
+SEVERITY_TITLE = {"critical": "🔴 Critical", "important": "🟡 Important", "suggestions": "💡 Suggestions"}
+MAX_HUNKS_PER_AGENT = 10
+
+
+def render_findings(findings: list[dict], with_hunks: bool) -> list[str]:
+    """Render findings grouped by severity; cited files get the real diff hunk."""
+    out: list[str] = []
+    hunks_left = MAX_HUNKS_PER_AGENT
+    for sev in ("critical", "important", "suggestions"):
+        items = [f for f in findings if f["severity"] == sev]
+        if not items:
+            continue
+        out.append(f"**{SEVERITY_TITLE[sev]}**")
+        out.append("")
+        for f in items:
+            out.append("- " + f["body"])
+            out.extend(f["more"])
+            if not with_hunks or hunks_left <= 0:
+                continue
+            cm = CITE.search(f["body"])
+            if not cm:
+                continue
+            path = re.sub(r"^(file|path|location)[:\s]*", "", cm.group(1), flags=re.I).strip("`*")
+            hunk = hunk_for(path, int(cm.group(2)) if cm.group(2) else None)
+            if hunk:
+                hunks_left -= 1
+                out.append("")
+                out.append("  ```diff")
+                out.extend("  " + h for h in hunk[:6000].split("\n"))
+                out.append("  ```")
+        out.append("")
+    return out
 
 
 def cap_preserving_checklist(text: str, budget: int) -> str:
@@ -203,7 +264,12 @@ def cap_preserving_checklist(text: str, budget: int) -> str:
 
 
 def main() -> None:
+    # argv[1] holds the agents' raw reports, one <agent>.md each. Findings are
+    # filtered here (a non-ticket finding must cite a changed file), so the
+    # reports need no pre-filtered copy. Nothing is read from fixed /tmp paths:
+    # on a persistent runner those can hold an earlier run's reports.
     review_dir = sys.argv[1]
+    summary_file = os.environ.get("SUMMARY_FILE", "/tmp/summary-counts.json")
     out: list[str] = []
     out.append("## 🤖 Automated PR review")
     out.append("")
@@ -217,27 +283,30 @@ def main() -> None:
         if not fn.endswith(".md"):
             continue
         agent = fn[:-3]
-        kept_path = f"/tmp/kept-{agent}.md"
-        text = open(kept_path).read() if os.path.exists(kept_path) else open(os.path.join(review_dir, fn)).read()
-        text = unwrap_report(text)
-        # Count from the raw report: the kept copy has lost its headings.
-        raw = unwrap_report(open(os.path.join(review_dir, fn)).read())
-        counts = count_findings(raw, require_citation=agent != "ticket-checker")
-        c, i, s = counts["critical"], counts["important"], counts["suggestions"]
+        is_ticket = agent == "ticket-checker"
+        with open(os.path.join(review_dir, fn)) as fh:
+            text = unwrap_report(fh.read())
+        findings = extract_findings(text, require_citation=not is_ticket)
+        c = sum(f["severity"] == "critical" for f in findings)
+        i = sum(f["severity"] == "important" for f in findings)
+        s = sum(f["severity"] == "suggestions" for f in findings)
         total_c += c; total_i += i; total_s += s
         out.append(f"### {agent} — {c} critical, {i} important, {s} suggestions")
         out.append("")
-        body = render(agent, text)
-        if agent == "ticket-checker":
-            if os.path.exists("/tmp/issuesummary.json") and os.path.getsize("/tmp/issuesummary.json") > 2:
-                pass  # handled by workflow note; keep the audit but trim to verdicts only
+        if findings:
+            out.extend(render_findings(findings, with_hunks=not is_ticket))
+        if is_ticket:
             verdict_lines = [ln for ln in text.split("\n") if re.match(r"^\s*-\s*\[[x ~]\]", ln)]
             if verdict_lines:
+                out.append("**Checklist**")
+                out.append("")
                 out.extend(verdict_lines)
-            else:
-                out.extend(body or ["(no linked issue found for this PR)"])
-        else:
-            out.extend(body[:30] or ["(no findings)"])  # keep comment small; checklist renders in full
+            elif not findings:
+                out.extend(render(agent, text) or ["(no checklist verdicts in the ticket-checker report)"])
+        elif not findings:
+            # A report with no severity headings: fall back to any bullet that
+            # cites a changed file. It is shown but not counted.
+            out.extend(render(agent, text)[:30] or ["(no findings)"])
         out.append("")
     scoreboard = f"**Findings: 🔴 {total_c} critical · 🟡 {total_i} important · 💡 {total_s} suggestions**"
     out.insert(3, scoreboard)
@@ -245,8 +314,7 @@ def main() -> None:
     text = "\n".join(out)
     text = cap_preserving_checklist(text, budget=50000)
     print(text)
-    with open("/tmp/summary-counts.json", "w") as fh:
-        import json
+    with open(summary_file, "w") as fh:
         json.dump({"critical": total_c, "important": total_i, "suggestions": total_s}, fh)
 
 

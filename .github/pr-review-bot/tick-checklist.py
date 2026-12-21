@@ -6,14 +6,18 @@ original issue checkbox text between the box and the verdict separator:
 `- [x] <exact issue text> — DONE (evidence)`. We find that exact text in the
 issue body and flip the matching open `- [ ]` box. PARTIAL / NOT DONE /
 UNVERIFIABLE items are left unticked.
+
+TICKET_REPORT names the report to read. Pass this run's own report: the default
+/tmp/kept-ticket-checker.md (kept for pr-review-bot.yml) is a fixed path that a
+persistent runner keeps between runs, so it can hold another PR's verdicts.
 """
-import os, re, subprocess, sys
+import os, re, subprocess, sys, tempfile
 
 
 def main() -> int:
     repo = os.environ["REPO"]
     issue = os.environ["ISSUE_REF"]
-    kept = "/tmp/kept-ticket-checker.md"
+    kept = os.environ.get("TICKET_REPORT") or "/tmp/kept-ticket-checker.md"
     if not issue or not os.path.exists(kept):
         print("no linked issue / no ticket report; nothing to tick")
         return 0
@@ -63,11 +67,16 @@ def main() -> int:
     if not changed:
         print("no matching open checkbox lines; nothing to tick")
         return 0
-    open("/tmp/issue-body.md", "w").write("\n".join(lines))
-    subprocess.run(
-        ["gh", "issue", "edit", issue, "--repo", repo, "--body-file", "/tmp/issue-body.md"],
-        check=True, capture_output=True, text=True,
-    )
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+        fh.write("\n".join(lines))
+        body_file = fh.name
+    try:
+        subprocess.run(
+            ["gh", "issue", "edit", issue, "--repo", repo, "--body-file", body_file],
+            check=True, capture_output=True, text=True,
+        )
+    finally:
+        os.unlink(body_file)
     print(f"ticked {changed} box(es) in issue #{issue}; {len(skipped)} left unticked")
     return 0
 

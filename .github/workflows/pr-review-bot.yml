@@ -213,6 +213,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # (changed-files.txt was already written by the agent-run step above)
+          # 0) Drop an earlier run's kept reports and counts: a persistent runner
+          #    keeps /tmp, and the tick step would read another PR's verdicts.
+          rm -f /tmp/kept-*.md /tmp/summary-counts.json
           # 1) Filter each agent report to findings whose cited file is in the diff.
           for f in review-out/*.md; do
             agent=$(basename "$f" .md)
