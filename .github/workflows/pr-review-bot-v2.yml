@@ -49,6 +49,7 @@ jobs:
       base_sha: ${{ steps.range.outputs.base_sha }}
       head_sha: ${{ github.event.pull_request.head.sha }}
       issue_ref: ${{ steps.issue.outputs.issue_ref }}
+      issue_repo: ${{ steps.issue.outputs.issue_repo }}
       issue_title: ${{ steps.issue.outputs.issue_title }}
       aspects_matrix: ${{ steps.aspects.outputs.aspects_matrix }}
     steps:
@@ -92,25 +93,18 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          ISSUE_JSON=$(gh pr view "$PR_NUMBER" --json body 2>/dev/null) || ISSUE_JSON=""
-          BODY=$(echo "$ISSUE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("body",""))' 2>/dev/null || true)
-          ISSUE_REF=$(printf '%s' "$BODY" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) *[a-z0-9-]+/[a-z0-9-]+ *#[0-9]+|(close[sd]?|fix(e[sd])?|resolve[sd]?) *#[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
-          if [ -z "$ISSUE_REF" ]; then
-            ISSUE_REF=$(printf '%s' "$BODY" | grep -oE '#[0-9]+' | head -1 | tr -d '#' || true)
-          fi
-          if [ -z "$ISSUE_REF" ]; then
-            ISSUE_REF=$(gh api "repos/$REPO/issues/$PR_NUMBER/timeline" --jq '[.[] | select(.event=="cross-referenced") | .source.issue.number] | first // empty' 2>/dev/null || true)
-          fi
-          if [ -z "$ISSUE_REF" ]; then
-            ISSUE_REF=$(gh api graphql -f query='query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){closingIssuesReferences(first:5){nodes{number}}}}}' -F owner="${REPO%/*}" -F repo="${REPO#*/}" -F n="$PR_NUMBER" --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[0].number // empty' 2>/dev/null || true)
-          fi
-          echo "issue_ref=${ISSUE_REF:-}" >> "$GITHUB_OUTPUT"
+          # Only a closing reference to a readable issue counts, and it keeps its
+          # repository; see resolve-issue.py. No guessing from plain mentions.
+          python3 .pr-review-bot/.github/pr-review-bot/resolve-issue.py --repo "$REPO" --pr "$PR_NUMBER" > "$RUNNER_TEMP/issue.env"
+          cat "$RUNNER_TEMP/issue.env" >> "$GITHUB_OUTPUT"
+          ISSUE_REPO=$(sed -n 's/^issue_repo=//p' "$RUNNER_TEMP/issue.env")
+          ISSUE_REF=$(sed -n 's/^issue_ref=//p' "$RUNNER_TEMP/issue.env")
           if [ -n "$ISSUE_REF" ]; then
             RAW="$RUNNER_TEMP/issue-raw.md"
-            gh issue view "$ISSUE_REF" --repo "$REPO" --json title,body --jq '.title, .body' > "$RAW" || echo "(could not fetch issue #$ISSUE_REF)" > "$RAW"
-            echo "issue_title=$(gh issue view "$ISSUE_REF" --repo "$REPO" --json title --jq '.title' 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+            gh issue view "$ISSUE_REF" --repo "$ISSUE_REPO" --json title,body --jq '.title, .body' > "$RAW"
+            echo "issue_title=$(head -1 "$RAW")" >> "$GITHUB_OUTPUT"
             python3 .pr-review-bot/.github/pr-review-bot/number-checklist.py < "$RAW" > "$RUNNER_TEMP/prep/issue.md"
-            echo "--- linked issue #${ISSUE_REF} ---" >> "$RUNNER_TEMP/prep/issue.md"
+            echo "--- linked issue ${ISSUE_REPO}#${ISSUE_REF} ---" >> "$RUNNER_TEMP/prep/issue.md"
           else
             echo "(no linked issue found for this PR)" > "$RUNNER_TEMP/prep/issue.md"
           fi
@@ -119,6 +113,7 @@ jobs:
         id: aspects
         env:
           ASPECTS: ${{ inputs.review_aspects }}
+          ISSUE_REF: ${{ steps.issue.outputs.issue_ref }}
         run: |
           if [ "$ASPECTS" = "all" ]; then
             ASPECTS="comment-analyzer pr-test-analyzer silent-failure-hunter type-design-analyzer code-reviewer code-simplifier ticket-checker"
@@ -144,6 +139,14 @@ jobs:
             echo "::error::no known review aspects in '$ASPECTS'"
             exit 1
           fi
+          # Without a linked issue there is nothing to check off: skip the
+          # ticket-checker rather than grade against a guessed issue.
+          if [ -z "$ISSUE_REF" ]; then
+            case " $out " in *" ticket-checker "*)
+              echo "::notice::no linked issue (no Fixes/Closes/Resolves reference to a readable issue); ticket-checker skipped"
+              out=$(echo " $out " | sed 's/ ticket-checker / /; s/^ *//; s/ *$//') ;;
+            esac
+          fi
           echo "Agents: ${out# }"
           echo "aspects=${out# }" >> "$GITHUB_OUTPUT"
           arr="["
@@ -167,6 +170,7 @@ jobs:
     name: "agent: ${{ matrix.agent }}"
     runs-on: ${{ fromJSON(inputs.runner_labels) }}
     needs: prepare
+    if: ${{ needs.prepare.outputs.aspects_matrix != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -324,6 +328,9 @@ jobs:
             echo "…truncated; full reports in the run artifacts." >> "$OUT.tmp"
             mv "$OUT.tmp" "$OUT"
           fi
+          if [ -z "$ISSUE_REF" ]; then
+            printf '\n_No linked issue: the PR body has no Fixes / Closes / Resolves reference to an issue this workflow can read, so the ticket checklist was skipped._\n' >> "$OUT"
+          fi
           cat "$RUNNER_TEMP/summary.json"
 
       - name: Post the review as a PR comment
@@ -349,9 +356,10 @@ jobs:
 
       # Ticks only from this run's ticket-checker report, downloaded above into
       # this job's $RUNNER_TEMP. If that agent did not run, there is no report
-      # and nothing is ticked.
+      # and nothing is ticked. Only an issue in this repository is ticked: the
+      # token cannot edit issues elsewhere.
       - name: Tick the linked issue's numbered boxes for DONE items
-        if: ${{ needs.prepare.outputs.issue_ref != '' }}
+        if: ${{ needs.prepare.outputs.issue_ref != '' && needs.prepare.outputs.issue_repo == github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
